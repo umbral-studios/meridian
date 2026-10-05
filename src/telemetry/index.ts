@@ -3,6 +3,8 @@ import { env, envInt, envBool } from "../env"
 import { getSetting } from "../settings"
 import { MemoryTelemetryStore, resolveTelemetryCapacity } from "./store"
 import { MemoryDiagnosticLogStore, resolveDiagnosticLogCapacity } from "./logStore"
+import { PrometheusMetrics } from "./prometheus"
+import { getPricingOverrides } from "./pricingStore"
 import type { ITelemetryStore, IDiagnosticLogStore, ResolvedTelemetryConfig } from "./types"
 
 /**
@@ -96,6 +98,14 @@ function createStores(): {
 
 const stores = createStores()
 
+export const prometheusMetrics = new PrometheusMetrics(getPricingOverrides)
+
+const recordToStore = stores.telemetry.record.bind(stores.telemetry)
+stores.telemetry.record = (metric) => {
+  recordToStore(metric)
+  prometheusMetrics.observe(metric)
+}
+
 export const telemetryStore: ITelemetryStore = stores.telemetry
 export const diagnosticLog: IDiagnosticLogStore = stores.diagnostics
 
@@ -114,7 +124,7 @@ export { createTelemetryRoutes } from "./routes"
 export { landingHtml } from "./landing"
 export { computePercentiles, computeSummary } from "./percentiles"
 export { collapseRouteChains, summarizeRoutes } from "./routeChain"
-export { renderPrometheusMetrics } from "./prometheus"
+export { PrometheusMetrics } from "./prometheus"
 export { createSqliteStores } from "./sqlite"
 export type {
   RequestMetric,

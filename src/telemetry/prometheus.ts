@@ -1,12 +1,18 @@
 /**
  * Prometheus exposition format renderer.
  *
- * Generates text/plain output from ITelemetryStore data.
+ * Counters and histograms are lifetime accumulators fed by observe(), so they
+ * only reset on process restart; rate()/increase() handle that reset. Deriving
+ * them from the bounded request buffer instead would make them shrink as
+ * records age out, which breaks rate().
+ *
  * No dependencies — hand-rolled per the exposition format spec:
  * https://prometheus.io/docs/instrumenting/exposition_formats/
  */
 
-import type { ITelemetryStore, RequestMetric } from "./types"
+import { resolveModelPricing, estimateRequestCostUsd } from "./pricing"
+import type { PricingOverrides } from "./pricingStore"
+import type { RequestMetric } from "./types"
 
 const DURATION_BUCKETS = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000]
 
@@ -20,6 +26,19 @@ const PHASES: { key: string; extract: (m: RequestMetric) => number | null }[] = 
   { key: "total", extract: (m) => m.totalDurationMs },
 ]
 
+const TOKEN_TYPES: { key: string; extract: (m: RequestMetric) => number | undefined }[] = [
+  { key: "input", extract: (m) => m.inputTokens },
+  { key: "output", extract: (m) => m.outputTokens },
+  { key: "cache_read", extract: (m) => m.cacheReadInputTokens },
+  { key: "cache_creation", extract: (m) => m.cacheCreationInputTokens },
+]
+
+interface Histogram {
+  buckets: number[]
+  sum: number
+  count: number
+}
+
 function escapeLabelValue(v: string): string {
   return v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")
 }
@@ -30,51 +49,77 @@ function formatLabels(labels: Record<string, string>): string {
     .join(",")
 }
 
-export function renderPrometheusMetrics(store: ITelemetryStore): string {
-  const metrics = store.getRecent({ limit: 10000 })
-  const lines: string[] = []
+function increment(map: Map<string, number>, key: string, by: number): void {
+  map.set(key, (map.get(key) ?? 0) + by)
+}
 
-  // --- Counter: meridian_requests_total ---
-  lines.push("# HELP meridian_requests_total Total proxy requests")
-  lines.push("# TYPE meridian_requests_total counter")
+export class PrometheusMetrics {
+  private readonly requests = new Map<string, number>()
+  private readonly tokens = new Map<string, number>()
+  private readonly costUsd = new Map<string, number>()
+  private readonly durations = new Map<string, Histogram>(
+    PHASES.map((p) => [p.key, { buckets: DURATION_BUCKETS.map(() => 0), sum: 0, count: 0 }]),
+  )
 
-  const counters = new Map<string, number>()
-  for (const m of metrics) {
-    const key = `${m.model}\0${m.mode}\0${m.status}`
-    counters.set(key, (counters.get(key) ?? 0) + 1)
-  }
-  for (const [key, count] of counters) {
-    const [model, mode, status] = key.split("\0")
-    lines.push(`meridian_requests_total{${formatLabels({ model: model!, mode: mode!, status: status! })}} ${count}`)
-  }
+  constructor(private readonly getPricingOverrides: () => PricingOverrides = () => ({})) {}
 
-  // --- Histogram: meridian_request_duration_ms ---
-  lines.push("")
-  lines.push("# HELP meridian_request_duration_ms Request duration by phase in milliseconds")
-  lines.push("# TYPE meridian_request_duration_ms histogram")
+  observe(m: RequestMetric): void {
+    increment(this.requests, formatLabels({ model: m.model, mode: m.mode, status: String(m.status) }), 1)
 
-  for (const phase of PHASES) {
-    const values: number[] = []
-    for (const m of metrics) {
+    for (const phase of PHASES) {
       const v = phase.extract(m)
-      if (v !== null) values.push(v)
+      if (v === null) continue
+      const h = this.durations.get(phase.key)!
+      DURATION_BUCKETS.forEach((le, i) => {
+        if (v <= le) h.buckets[i]!++
+      })
+      h.sum += v
+      h.count++
     }
 
-    const phaseLabel = `phase="${escapeLabelValue(phase.key)}"`
-
-    // Buckets (cumulative)
-    for (const le of DURATION_BUCKETS) {
-      const count = values.filter((v) => v <= le).length
-      lines.push(`meridian_request_duration_ms_bucket{${phaseLabel},le="${le}"} ${count}`)
+    for (const type of TOKEN_TYPES) {
+      const v = type.extract(m)
+      if (v) increment(this.tokens, formatLabels({ model: m.model, type: type.key }), v)
     }
-    lines.push(`meridian_request_duration_ms_bucket{${phaseLabel},le="+Inf"} ${values.length}`)
 
-    // Sum and count
-    const sum = values.reduce((a, b) => a + b, 0)
-    lines.push(`meridian_request_duration_ms_sum{${phaseLabel}} ${sum}`)
-    lines.push(`meridian_request_duration_ms_count{${phaseLabel}} ${values.length}`)
+    // Unpriced models are omitted rather than counted as $0.
+    const pricing = resolveModelPricing(m.requestModel || m.model, this.getPricingOverrides())
+    if (pricing) {
+      increment(this.costUsd, formatLabels({ model: m.model }), estimateRequestCostUsd(m, pricing))
+    }
   }
 
-  lines.push("")
-  return lines.join("\n")
+  render(): string {
+    const lines: string[] = []
+
+    const counter = (name: string, help: string, values: Map<string, number>) => {
+      lines.push(`# HELP ${name} ${help}`, `# TYPE ${name} counter`)
+      for (const [labels, v] of values) lines.push(`${name}{${labels}} ${v}`)
+      lines.push("")
+    }
+
+    counter("meridian_requests_total", "Total proxy requests", this.requests)
+
+    lines.push("# HELP meridian_request_duration_ms Request duration by phase in milliseconds")
+    lines.push("# TYPE meridian_request_duration_ms histogram")
+    for (const [phase, h] of this.durations) {
+      const phaseLabel = `phase="${escapeLabelValue(phase)}"`
+      DURATION_BUCKETS.forEach((le, i) => {
+        lines.push(`meridian_request_duration_ms_bucket{${phaseLabel},le="${le}"} ${h.buckets[i]}`)
+      })
+      lines.push(`meridian_request_duration_ms_bucket{${phaseLabel},le="+Inf"} ${h.count}`)
+      lines.push(`meridian_request_duration_ms_sum{${phaseLabel}} ${h.sum}`)
+      lines.push(`meridian_request_duration_ms_count{${phaseLabel}} ${h.count}`)
+    }
+    lines.push("")
+
+    counter("meridian_tokens_total", "Tokens processed by model and token type", this.tokens)
+    counter(
+      "meridian_cost_usd_total",
+      "Estimated API-equivalent cost in USD, not an invoice; unpriced models are omitted",
+      this.costUsd,
+    )
+
+    return lines.join("\n")
+  }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeEach } from "bun:test"
 import { Hono } from "hono"
-import { telemetryStore, createTelemetryRoutes, renderPrometheusMetrics } from "../telemetry"
+import { telemetryStore, createTelemetryRoutes, prometheusMetrics } from "../telemetry"
 import type { RequestMetric } from "../telemetry"
 
 function makeMetric(overrides: Partial<RequestMetric> = {}): RequestMetric {
@@ -37,7 +37,7 @@ describe("Telemetry routes", () => {
     app = new Hono()
     app.route("/telemetry", createTelemetryRoutes())
     app.get("/metrics", (c) => {
-      const body = renderPrometheusMetrics(telemetryStore)
+      const body = prometheusMetrics.render()
       return c.body(body, 200, {
         "Content-Type": "text/plain; version=0.0.4; charset=utf-8",
       })
@@ -200,6 +200,17 @@ describe("Telemetry routes", () => {
     expect(body.totalDuration.max).toBe(300)
     expect(body.byModel).toBeDefined()
     expect(body.byMode).toBeDefined()
+  })
+
+  it("GET /metrics counts requests recorded through the telemetry store", async () => {
+    const before = await (await app.fetch(new Request("http://localhost/metrics"))).text()
+    const outputTokens = (text: string) =>
+      Number(text.match(/meridian_tokens_total\{model="routes-test",type="output"\} (\d+)/)?.[1] ?? 0)
+
+    telemetryStore.record(makeMetric({ model: "routes-test", outputTokens: 42 }))
+
+    const after = await (await app.fetch(new Request("http://localhost/metrics"))).text()
+    expect(outputTokens(after) - outputTokens(before)).toBe(42)
   })
 
   it("GET /telemetry/summary respects window param", async () => {

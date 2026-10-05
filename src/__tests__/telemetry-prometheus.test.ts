@@ -1,6 +1,5 @@
 import { describe, expect, it, beforeEach } from "bun:test"
-import { MemoryTelemetryStore } from "../telemetry/store"
-import { renderPrometheusMetrics } from "../telemetry/prometheus"
+import { PrometheusMetrics } from "../telemetry/prometheus"
 import type { RequestMetric } from "../telemetry/types"
 
 function makeMetric(overrides: Partial<RequestMetric> = {}): RequestMetric {
@@ -24,15 +23,15 @@ function makeMetric(overrides: Partial<RequestMetric> = {}): RequestMetric {
   }
 }
 
-describe("renderPrometheusMetrics", () => {
-  let store: MemoryTelemetryStore
+describe("PrometheusMetrics", () => {
+  let metrics: PrometheusMetrics
 
   beforeEach(() => {
-    store = new MemoryTelemetryStore(100)
+    metrics = new PrometheusMetrics()
   })
 
   it("returns valid output for empty store", () => {
-    const output = renderPrometheusMetrics(store)
+    const output = metrics.render()
     expect(output).toContain("# HELP meridian_requests_total")
     expect(output).toContain("# TYPE meridian_requests_total counter")
     expect(output).toContain("# HELP meridian_request_duration_ms")
@@ -43,22 +42,22 @@ describe("renderPrometheusMetrics", () => {
   })
 
   it("counts requests by model, mode, status", () => {
-    store.record(makeMetric({ model: "sonnet", mode: "stream", status: 200 }))
-    store.record(makeMetric({ model: "sonnet", mode: "stream", status: 200 }))
-    store.record(makeMetric({ model: "opus", mode: "non-stream", status: 200 }))
-    store.record(makeMetric({ model: "sonnet", mode: "stream", status: 500, error: "api_error" }))
+    metrics.observe(makeMetric({ model: "sonnet", mode: "stream", status: 200 }))
+    metrics.observe(makeMetric({ model: "sonnet", mode: "stream", status: 200 }))
+    metrics.observe(makeMetric({ model: "opus", mode: "non-stream", status: 200 }))
+    metrics.observe(makeMetric({ model: "sonnet", mode: "stream", status: 500, error: "api_error" }))
 
-    const output = renderPrometheusMetrics(store)
+    const output = metrics.render()
     expect(output).toContain('meridian_requests_total{model="sonnet",mode="stream",status="200"} 2')
     expect(output).toContain('meridian_requests_total{model="opus",mode="non-stream",status="200"} 1')
     expect(output).toContain('meridian_requests_total{model="sonnet",mode="stream",status="500"} 1')
   })
 
   it("produces valid histogram buckets with +Inf, _count, _sum", () => {
-    store.record(makeMetric({ totalDurationMs: 50 }))
-    store.record(makeMetric({ totalDurationMs: 150 }))
+    metrics.observe(makeMetric({ totalDurationMs: 50 }))
+    metrics.observe(makeMetric({ totalDurationMs: 150 }))
 
-    const output = renderPrometheusMetrics(store)
+    const output = metrics.render()
 
     // Must have +Inf bucket
     expect(output).toContain('meridian_request_duration_ms_bucket{phase="total",le="+Inf"} 2')
@@ -72,42 +71,75 @@ describe("renderPrometheusMetrics", () => {
   })
 
   it("includes all five phases in histogram", () => {
-    store.record(makeMetric())
+    metrics.observe(makeMetric())
 
-    const output = renderPrometheusMetrics(store)
+    const output = metrics.render()
     for (const phase of ["queue_wait", "session_queue_wait", "sdk_queue_wait", "proxy_overhead", "ttfb", "upstream", "total"]) {
       expect(output).toContain(`phase="${phase}"`)
     }
   })
 
   it("skips null ttfb values in histogram", () => {
-    store.record(makeMetric({ ttfbMs: null }))
-    store.record(makeMetric({ ttfbMs: 100 }))
+    metrics.observe(makeMetric({ ttfbMs: null }))
+    metrics.observe(makeMetric({ ttfbMs: 100 }))
 
-    const output = renderPrometheusMetrics(store)
+    const output = metrics.render()
     // ttfb count should be 1 (only the non-null one)
     expect(output).toContain('meridian_request_duration_ms_count{phase="ttfb"} 1')
     expect(output).toContain('meridian_request_duration_ms_sum{phase="ttfb"} 100')
   })
 
   it("escapes label values correctly", () => {
-    store.record(makeMetric({ model: 'sonnet"special' }))
+    metrics.observe(makeMetric({ model: 'sonnet"special' }))
 
-    const output = renderPrometheusMetrics(store)
+    const output = metrics.render()
     // Quotes in label values must be escaped
     expect(output).toContain('model="sonnet\\"special"')
   })
 
   it("each metric family has exactly one HELP and TYPE line", () => {
-    store.record(makeMetric())
-    store.record(makeMetric({ model: "opus" }))
+    metrics.observe(makeMetric())
+    metrics.observe(makeMetric({ model: "opus" }))
 
-    const output = renderPrometheusMetrics(store)
+    const output = metrics.render()
     const helpLines = output.split("\n").filter(l => l.startsWith("# HELP"))
     const typeLines = output.split("\n").filter(l => l.startsWith("# TYPE"))
 
-    // Two families: meridian_requests_total, meridian_request_duration_ms
-    expect(helpLines.length).toBe(2)
-    expect(typeLines.length).toBe(2)
+    expect(helpLines.length).toBe(4)
+    expect(typeLines.length).toBe(4)
+  })
+
+  it("sums tokens by model and type, skipping absent fields", () => {
+    metrics.observe(makeMetric({ inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 900 }))
+    metrics.observe(makeMetric({ inputTokens: 50, outputTokens: 5, cacheCreationInputTokens: 300 }))
+    metrics.observe(makeMetric({ model: "opus", outputTokens: 7 }))
+
+    const output = metrics.render()
+    expect(output).toContain('meridian_tokens_total{model="sonnet",type="input"} 150')
+    expect(output).toContain('meridian_tokens_total{model="sonnet",type="output"} 25')
+    expect(output).toContain('meridian_tokens_total{model="sonnet",type="cache_read"} 900')
+    expect(output).toContain('meridian_tokens_total{model="sonnet",type="cache_creation"} 300')
+    expect(output).toContain('meridian_tokens_total{model="opus",type="output"} 7')
+    expect(output).not.toContain('meridian_tokens_total{model="opus",type="input"}')
+  })
+
+  it("accumulates estimated cost using pricing overrides and omits unpriced models", () => {
+    metrics = new PrometheusMetrics(() => ({
+      sonnet: { inputPerMTok: 3, outputPerMTok: 15, cacheReadPerMTok: 0.3, cacheWritePerMTok: 3.75 },
+    }))
+    metrics.observe(makeMetric({ inputTokens: 1_000_000, outputTokens: 1_000_000 }))
+    metrics.observe(makeMetric({ model: "mystery-model", inputTokens: 1_000_000 }))
+
+    const output = metrics.render()
+    expect(output).toContain('meridian_cost_usd_total{model="sonnet"} 18')
+    expect(output).not.toContain('meridian_cost_usd_total{model="mystery-model"}')
+  })
+
+  it("keeps counting past any request buffer, so counters never decrease", () => {
+    for (let i = 0; i < 20_000; i++) metrics.observe(makeMetric({ outputTokens: 1 }))
+
+    const output = metrics.render()
+    expect(output).toContain('meridian_requests_total{model="sonnet",mode="stream",status="200"} 20000')
+    expect(output).toContain('meridian_tokens_total{model="sonnet",type="output"} 20000')
   })
 })
