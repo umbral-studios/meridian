@@ -9,9 +9,11 @@ import {
   translateOpenAiToAnthropic,
   translateAnthropicToOpenAi,
   translateAnthropicSseEvent,
+  translateAnthropicSseError,
   createSseTranslator,
   buildModelList,
 } from "../proxy/openai"
+import type { AnthropicSseEvent } from "../proxy/openai"
 
 // ---------------------------------------------------------------------------
 // extractOpenAiContent
@@ -34,6 +36,13 @@ describe("extractOpenAiContent", () => {
       { type: "image_url", image_url: { url: "data:image/png;base64,abc" } },
       { type: "text", text: "only this" },
     ])).toBe("[Image attached]only this")
+  })
+
+  it("summarizes file parts in text extraction", () => {
+    expect(extractOpenAiContent([
+      { type: "file", file: { file_data: "data:application/pdf;base64,JVBERi0x" } },
+      { type: "text", text: "read it" },
+    ])).toBe("[Document attached]read it")
   })
 
   it("returns empty string for empty array", () => {
@@ -221,6 +230,25 @@ describe("translateOpenAiToAnthropic", () => {
     expect(result!.messages).toEqual([{ role: 'user', content: [{ type: "text", text: "now answer" }] }])
   })
 
+  it("keeps an earlier PDF as a placeholder in packed system context", () => {
+    const result = translateOpenAiToAnthropic({
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "read" },
+            { type: "file", file: { filename: "report.pdf", file_data: "data:application/pdf;base64,JVBERi0x" } },
+          ],
+        },
+        { role: "assistant", content: "done" },
+        { role: "user", content: "follow up" },
+      ],
+    })
+
+    expect(result!.system).toContain("user: read[Document attached]")
+    expect(result!.messages).toEqual([{ role: "user", content: [{ type: "text", text: "follow up" }] }])
+  })
+
   it("handles structured text content in messages", () => {
     const result = translateOpenAiToAnthropic({
       messages: [{
@@ -310,6 +338,82 @@ describe("translateOpenAiToAnthropic", () => {
         { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "abc123" } },
       ],
     }])
+  })
+
+  it("maps base64 PDF file parts to document blocks", () => {
+    const result = translateOpenAiToAnthropic({
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: "summarize" },
+          { type: "file", file: { filename: "report.pdf", file_data: "data:application/pdf;base64,JVBERi0x" } },
+        ],
+      }],
+    })
+
+    expect(result!.messages).toEqual([{
+      role: "user",
+      content: [
+        { type: "text", text: "summarize" },
+        { type: "document", title: "report.pdf", source: { type: "base64", media_type: "application/pdf", data: "JVBERi0x" } },
+      ],
+    }])
+  })
+
+  // Only inline base64 PDFs can become Anthropic document blocks. An uploaded
+  // file_id or another media type gets a note so the model knows it is missing.
+  it("adds an explicit placeholder for file parts that cannot be inlined", () => {
+    const result = translateOpenAiToAnthropic({
+      messages: [{
+        role: "user",
+        content: [
+          { type: "file", file: { file_id: "file-abc" } },
+          { type: "file", file: { file_data: "data:text/csv;base64,YSxi" } },
+        ],
+      }],
+    })
+
+    expect(result!.messages).toEqual([{
+      role: "user",
+      content: [
+        { type: "text", text: "[Unsupported file omitted: only base64 PDF data URLs are currently supported]" },
+        { type: "text", text: "[Unsupported file omitted: only base64 PDF data URLs are currently supported]" },
+      ],
+    }])
+  })
+
+  it("adds an explicit placeholder instead of silently dropping unknown parts", () => {
+    const result = translateOpenAiToAnthropic({
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: "listen" },
+          { type: "input_audio" },
+        ],
+      }],
+    })
+
+    expect(result!.messages).toEqual([{
+      role: "user",
+      content: [
+        { type: "text", text: "listen" },
+        { type: "text", text: "[Unsupported input_audio content part omitted]" },
+      ],
+    }])
+  })
+
+  // `refusal` is the spec's other assistant part type: its text is what the
+  // assistant said, so it is not an unsupported part.
+  it("keeps assistant refusal parts as assistant text", () => {
+    const result = translateOpenAiToAnthropic({
+      messages: [
+        { role: "user", content: "do the thing" },
+        { role: "assistant", content: [{ type: "refusal", refusal: "I can't help with that." }] },
+        { role: "user", content: "ok" },
+      ],
+    }, { preserveConversationHistory: true })
+
+    expect(result!.messages[1]).toEqual({ role: "assistant", content: "I can't help with that." })
   })
 
   it("sets stream from body", () => {
@@ -1099,6 +1203,14 @@ describe("translateAnthropicSseEvent", () => {
     expect(chunk!.choices[0]!.finish_reason).toBe("length")
   })
 
+  it("message_delta refusal → finish chunk with content_filter", () => {
+    const chunk = translateAnthropicSseEvent(
+      { type: "message_delta", delta: { stop_reason: "refusal" } },
+      ID, MODEL, CREATED, NO_TOOL
+    )
+    expect(chunk!.choices[0]!.finish_reason).toBe("content_filter")
+  })
+
   it("ping → null", () => {
     expect(translateAnthropicSseEvent({ type: "ping" }, ID, MODEL, CREATED, NO_TOOL)).toBeNull()
   })
@@ -1359,6 +1471,84 @@ describe("createSseTranslator", () => {
     expect(chunks[5]!.choices[0]!.finish_reason).toBe("tool_calls")
   })
 
+  /** Reassemble per-call arguments the way an OpenAI client does: by tool_calls[].index. */
+  function assembleToolCalls(chunks: Array<ReturnType<ReturnType<typeof createSseTranslator>>>) {
+    const calls = new Map<number, { id?: string; name?: string; arguments: string }>()
+    for (const chunk of chunks) {
+      for (const tc of chunk?.choices[0]?.delta.tool_calls ?? []) {
+        const call = calls.get(tc.index) ?? { arguments: "" }
+        if (tc.id) call.id = tc.id
+        if (tc.function?.name) call.name = tc.function.name
+        call.arguments += tc.function?.arguments ?? ""
+        calls.set(tc.index, call)
+      }
+    }
+    return [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call)
+  }
+
+  it("routes a tool's arguments to its own call when they arrive after a later tool starts", () => {
+    const translate = createSseTranslator(CTX)
+    const events: AnthropicSseEvent[] = [
+      { type: "message_start" },
+      { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "tu_a", name: "read", input: {} } },
+      { type: "content_block_start", index: 2, content_block: { type: "tool_use", id: "tu_b", name: "read", input: {} } },
+      { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: '{"path":' } },
+      { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: '{"path":"b.txt"}' } },
+      { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: '"a.txt"}' } },
+      { type: "content_block_stop", index: 1 },
+      { type: "content_block_stop", index: 2 },
+      { type: "message_delta", delta: { stop_reason: "tool_use" } },
+    ]
+    const chunks = events.map(event => translate(event))
+
+    expect(assembleToolCalls(chunks)).toEqual([
+      { id: "tu_a", name: "read", arguments: '{"path":"a.txt"}' },
+      { id: "tu_b", name: "read", arguments: '{"path":"b.txt"}' },
+    ])
+  })
+
+  it("keeps per-block routing when text and thinking blocks interleave with tools", () => {
+    const translate = createSseTranslator(CTX)
+    const events: AnthropicSseEvent[] = [
+      { type: "content_block_start", index: 0, content_block: { type: "thinking" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "tu_a", name: "fn", input: {} } },
+      { type: "content_block_start", index: 2, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 2, delta: { type: "text_delta", text: "note" } },
+      { type: "content_block_start", index: 3, content_block: { type: "tool_use", id: "tu_b", name: "fn", input: {} } },
+      { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: '{"a":1}' } },
+      { type: "content_block_delta", index: 3, delta: { type: "input_json_delta", partial_json: '{"b":2}' } },
+    ]
+    const chunks = events.map(event => translate(event))
+
+    expect(assembleToolCalls(chunks)).toEqual([
+      { id: "tu_a", name: "fn", arguments: '{"a":1}' },
+      { id: "tu_b", name: "fn", arguments: '{"b":2}' },
+    ])
+  })
+
+  it("drops an indexed argument delta whose block never started as a tool", () => {
+    const translate = createSseTranslator(CTX)
+    translate({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "tu_a", name: "fn", input: {} } })
+    expect(translate({
+      type: "content_block_delta",
+      index: 7,
+      delta: { type: "input_json_delta", partial_json: '{"orphan":true}' },
+    })).toBeNull()
+  })
+
+  it("stops routing to a tool once its block index is reused by a non-tool block", () => {
+    const translate = createSseTranslator(CTX)
+    translate({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "tu_a", name: "fn", input: {} } })
+    translate({ type: "content_block_stop", index: 0 })
+    translate({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })
+    expect(translate({
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "input_json_delta", partial_json: '{"stale":true}' },
+    })).toBeNull()
+  })
+
   it("buildUsageChunk returns null when includeUsage was not requested", () => {
     const translate = createSseTranslator(CTX)
     translate({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { input_tokens: 10, output_tokens: 5 } })
@@ -1449,33 +1639,66 @@ describe("createSseTranslator", () => {
 // ---------------------------------------------------------------------------
 
 describe("buildModelList", () => {
-  it("advertises Opus 5.5 adaptive thinking and plan-appropriate context", () => {
+  it("honors the SDK 1M disable switch for both included and native windows", () => {
+    for (const extended of [false, true]) {
+      const models = buildModelList(extended, 123, true)
+      expect(models.every(model => model.context_window === 200_000)).toBe(true)
+      expect(models.every(model => model.created === 123)).toBe(true)
+    }
+  })
+
+  it("advertises Haiku 5.5 native 1M context and adaptive-only thinking on every plan", () => {
+    for (const extended of [false, true]) {
+      const models = buildModelList(extended)
+      const model = models.find(m => m.id === "claude-haiku-5-5")
+      expect(model?.display_name).toBe("Claude Haiku 5.5")
+      expect(model?.context_window).toBe(1_000_000)
+      expect(model?.capabilities?.thinking.types.adaptive.supported).toBe(true)
+      expect(model?.capabilities?.thinking.types.enabled.supported).toBe(false)
+      expect(model?.capabilities?.effort.xhigh.supported).toBe(true)
+      expect(model?.capabilities?.effort.max.supported).toBe(true)
+      expect(models.filter(m => m.id === "claude-haiku-5-5")).toHaveLength(1)
+    }
+  })
+  it("advertises Opus 5.5 adaptive thinking and native 1M context", () => {
     for (const extended of [false, true]) {
       const model = buildModelList(extended).find(m => m.id === "claude-opus-5-5")!
       expect(model.display_name).toBe("Claude Opus 5.5")
-      expect(model.context_window).toBe(extended ? 1_000_000 : 200_000)
+      expect(model.context_window).toBe(1_000_000)
       expect(model.capabilities!.thinking.types.adaptive.supported).toBe(true)
       expect(model.capabilities!.thinking.types.enabled.supported).toBe(false)
     }
   })
-  it("advertises Sonnet 5.5 and plan-appropriate context", () => {
+  it("advertises Sonnet 5.5 with its native 1M context on every plan (#1212)", () => {
     for (const extended of [false, true]) {
       const model = buildModelList(extended).find(m => m.id === "claude-sonnet-5-5")!
       expect(model.display_name).toBe("Claude Sonnet 5.5")
-      expect(model.context_window).toBe(200_000)
+      expect(model.context_window).toBe(1_000_000)
+      expect(buildModelList(extended).find(m => m.id === "claude-sonnet-5")!.context_window).toBe(1_000_000)
       expect(model.capabilities!.thinking.types.adaptive.supported).toBe(true)
       expect(model.capabilities!.thinking.types.enabled.supported).toBe(true)
     }
   })
-  it("returns 11 models", () => {
-    expect(buildModelList(true).length).toBe(11)
-    expect(buildModelList(false).length).toBe(11)
+  it("advertises Fable 5.2 adaptive thinking and native 1M context", () => {
+    for (const extended of [false, true]) {
+      const model = buildModelList(extended).find(m => m.id === "claude-fable-5-2")!
+      expect(model.display_name).toBe("Claude Fable 5.2")
+      expect(model.context_window).toBe(1_000_000)
+      expect(model.capabilities!.thinking.types.adaptive.supported).toBe(true)
+      expect(model.capabilities!.thinking.types.enabled.supported).toBe(false)
+    }
+    expect(buildModelList(true, 0, true).find(m => m.id === "claude-fable-5-2")!.context_window).toBe(200_000)
+  })
+  it("returns 13 models", () => {
+    expect(buildModelList(true).length).toBe(13)
+    expect(buildModelList(false).length).toBe(13)
   })
 
   it("includes current and legacy Fable plus the supported Sonnet and Opus models for UI pickers", () => {
     const ids = buildModelList(true).map(m => m.id)
     expect(ids).toContain("claude-sonnet-5-5")
     expect(ids).toContain("claude-sonnet-5")
+    expect(ids).toContain("claude-fable-5-2")
     expect(ids).toContain("claude-fable-5-1")
     expect(ids).toContain("claude-fable-5")
     expect(ids).toContain("claude-opus-5-5")
@@ -1485,12 +1708,12 @@ describe("buildModelList", () => {
     expect(ids).toContain("claude-opus-4-8")
   })
 
-  it("Max subscription gets 1M context for every Fable version, 200k otherwise", () => {
-    for (const id of ["claude-fable-5-1", "claude-fable-5"]) {
+  it("every subscription gets the native 1M window for every Fable version", () => {
+    for (const id of ["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5"]) {
       const fableMax = buildModelList(true).find(m => m.id === id)!
       const fableFree = buildModelList(false).find(m => m.id === id)!
       expect(fableMax.context_window).toBe(1_000_000)
-      expect(fableFree.context_window).toBe(200_000)
+      expect(fableFree.context_window).toBe(1_000_000)
     }
   })
 
@@ -1508,7 +1731,7 @@ describe("buildModelList", () => {
     expect(opus48.context_window).toBe(1_000_000)
   })
 
-  it("non-Max gets 200k context for sonnet and all opus variants", () => {
+  it("non-Max keeps legacy Opus 4.6 at 200k and gives newer Opus its native 1M window", () => {
     const models = buildModelList(false)
     const sonnet = models.find(m => m.id === "claude-sonnet-4-6")!
     const opus5 = models.find(m => m.id === "claude-opus-5")!
@@ -1516,10 +1739,10 @@ describe("buildModelList", () => {
     const opus47 = models.find(m => m.id === "claude-opus-4-7")!
     const opus48 = models.find(m => m.id === "claude-opus-4-8")!
     expect(sonnet.context_window).toBe(200_000)
-    expect(opus5.context_window).toBe(200_000)
+    expect(opus5.context_window).toBe(1_000_000)
     expect(opus46.context_window).toBe(200_000)
-    expect(opus47.context_window).toBe(200_000)
-    expect(opus48.context_window).toBe(200_000)
+    expect(opus47.context_window).toBe(1_000_000)
+    expect(opus48.context_window).toBe(1_000_000)
   })
 
   // #498: Home Assistant 2026.5's Anthropic integration reads
@@ -1550,7 +1773,7 @@ describe("buildModelList", () => {
     expect(caps.thinking.types.enabled.supported).toBe(true)
   })
 
-  it("haiku is always 200k regardless of subscription", () => {
+  it("legacy Haiku 4.5 is always 200k regardless of subscription", () => {
     expect(buildModelList(true).find(m => m.id === "claude-haiku-4-5")!.context_window).toBe(200_000)
     expect(buildModelList(false).find(m => m.id === "claude-haiku-4-5")!.context_window).toBe(200_000)
   })
@@ -1562,5 +1785,41 @@ describe("buildModelList", () => {
   it("uses provided timestamp", () => {
     const ts = 9999999
     buildModelList(true, ts).forEach(m => expect(m.created).toBe(ts))
+  })
+})
+
+// ---------------------------------------------------------------------------
+// translateAnthropicSseError
+// ---------------------------------------------------------------------------
+
+describe("translateAnthropicSseError", () => {
+  it("returns null for non-error events", () => {
+    expect(translateAnthropicSseError({ type: "message_delta" })).toBeNull()
+    expect(translateAnthropicSseError({ type: "ping" })).toBeNull()
+  })
+
+  it("maps an Anthropic error event to an OpenAI in-band error", () => {
+    expect(translateAnthropicSseError({
+      type: "error",
+      error: { type: "overloaded_error", message: "Overloaded" },
+    })).toEqual({ error: { type: "overloaded_error", code: "overloaded_error", message: "Overloaded" } })
+  })
+
+  it("preserves extra upstream fields such as retry hints", () => {
+    expect(translateAnthropicSseError({
+      type: "error",
+      error: { type: "rate_limit_error", message: "Slow down", retry_after: 12 },
+    })).toEqual({
+      error: { type: "rate_limit_error", code: "rate_limit_error", message: "Slow down", retry_after: 12 },
+    })
+  })
+
+  it("fills defaults when the upstream error is missing or malformed", () => {
+    expect(translateAnthropicSseError({ type: "error" })).toEqual({
+      error: { type: "api_error", code: "api_error", message: "Upstream stream error" },
+    })
+    expect(translateAnthropicSseError({ type: "error", error: "boom" })).toEqual({
+      error: { type: "api_error", code: "api_error", message: "Upstream stream error" },
+    })
   })
 })

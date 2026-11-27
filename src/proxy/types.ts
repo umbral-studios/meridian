@@ -14,7 +14,10 @@ export interface AntigravityOptions {
   /** Map numeric client thinking budgets to approximate Gemini effort variants. */
   adaptThinkingBudgets?: boolean
   maxConcurrent?: number
+  /** Model/preprocessing deadline for each phase; refreshed after an accepted client-tool batch. */
   turnTimeoutMs?: number
+  /** Absolute per-turn deadline including tool waits (default 7200000). */
+  turnMaxDurationMs?: number
   /** Retain matching ordinary conversations in a live official CLI process. */
   reuseConversations?: boolean
   /** Explicit opt-in until an authenticated Windows live gate is available. */
@@ -25,6 +28,8 @@ export interface AntigravityOptions {
   browserMcpExecutable?: string
   allowNativeSubagents?: boolean
   pendingToolTimeoutMs?: number
+  /** How long a finished conversation's live process waits for the next turn (default pendingToolTimeoutMs). After it expires the next turn replays the whole history. */
+  idleConversationMs?: number
 }
 
 export interface ProxyConfig {
@@ -81,7 +86,9 @@ export function resolveBackendConfig(config: Partial<ProxyConfig>): ProxyConfig 
       allowNativeSubagents: process.env.MERIDIAN_AGY_ALLOW_NATIVE_SUBAGENTS === "1",
       maxConcurrent: process.env.MERIDIAN_AGY_MAX_CONCURRENT === undefined ? undefined : Number(process.env.MERIDIAN_AGY_MAX_CONCURRENT),
       turnTimeoutMs: process.env.MERIDIAN_AGY_TURN_TIMEOUT_MS === undefined ? undefined : Number(process.env.MERIDIAN_AGY_TURN_TIMEOUT_MS),
+      turnMaxDurationMs: process.env.MERIDIAN_AGY_TURN_MAX_DURATION_MS === undefined ? undefined : Number(process.env.MERIDIAN_AGY_TURN_MAX_DURATION_MS),
       pendingToolTimeoutMs: process.env.MERIDIAN_AGY_TOOL_TIMEOUT_MS === undefined ? undefined : Number(process.env.MERIDIAN_AGY_TOOL_TIMEOUT_MS),
+      idleConversationMs: process.env.MERIDIAN_AGY_IDLE_CONVERSATION_MS === undefined ? undefined : Number(process.env.MERIDIAN_AGY_IDLE_CONVERSATION_MS),
       ...config.antigravity,
     } } : {}),
   }
@@ -118,6 +125,27 @@ export interface ProxyServer {
   getInFlightCount?(): number
   /** Run one fail-closed transcript maintenance sweep. */
   sweepSessionGc?(): Promise<void>
+  /** Start any prompt-cache keepalive beats that are due; nothing is tracked unless the operator switched keepalive on. */
+  tickCacheKeepalive?(): void
+  /** Present only when this instance has a ChatGPT credential source. */
+  chatGpt?: ChatGptUpstreamControl
+}
+
+/** The ChatGPT credential source, as much of it as a host lifecycle needs. */
+export interface ChatGptUpstreamControl {
+  readonly mode: "owned" | "follow-external"
+  accounts(): number
+  isServing(): boolean
+  /** Take refresh authority (owned). Rejects rather than degrading. No-op for follow-external. */
+  acquire(): Promise<void>
+  release(): void
+  /** Renew the seat most overdue for renewal (owned); true when one was renewed. Always false for follow-external. */
+  renewDue(): Promise<boolean>
+  /**
+   * Resolves once every credential exchange already under way (renewals,
+   * sign-ins) has recorded its result. Await it before `release`.
+   */
+  settle(): Promise<void>
 }
 
 export const DEFAULT_PROXY_CONFIG: ProxyConfig = {

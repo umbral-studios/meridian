@@ -13,6 +13,7 @@
 import { resolveModelPricing, estimateRequestCostUsd } from "./pricing"
 import type { PricingOverrides } from "./pricingStore"
 import type { RequestMetric } from "./types"
+import { isCacheKeepaliveMetric } from "./percentiles"
 
 const DURATION_BUCKETS = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000]
 
@@ -57,6 +58,7 @@ export class PrometheusMetrics {
   private readonly requests = new Map<string, number>()
   private readonly tokens = new Map<string, number>()
   private readonly costUsd = new Map<string, number>()
+  private readonly keepaliveBeats = new Map<string, number>()
   private readonly durations = new Map<string, Histogram>(
     PHASES.map((p) => [p.key, { buckets: DURATION_BUCKETS.map(() => 0), sum: 0, count: 0 }]),
   )
@@ -64,6 +66,11 @@ export class PrometheusMetrics {
   constructor(private readonly getPricingOverrides: () => PricingOverrides = () => ({})) {}
 
   observe(m: RequestMetric): void {
+    // Keepalive beats answer no client; they get their own counter.
+    if (isCacheKeepaliveMetric(m)) {
+      increment(this.keepaliveBeats, formatLabels({ outcome: m.error === null ? "reached" : "not_reached" }), 1)
+      return
+    }
     increment(this.requests, formatLabels({ model: m.model, mode: m.mode, status: String(m.status) }), 1)
 
     for (const phase of PHASES) {
@@ -119,6 +126,14 @@ export class PrometheusMetrics {
       "Estimated API-equivalent cost in USD, not an invoice; unpriced models are omitted",
       this.costUsd,
     )
+
+    if (this.keepaliveBeats.size > 0) {
+      counter(
+        "meridian_cache_keepalive_beats_total",
+        "Prompt-cache keepalive beats, by whether they reached upstream",
+        this.keepaliveBeats,
+      )
+    }
 
     return lines.join("\n")
   }

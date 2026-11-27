@@ -75,9 +75,9 @@ const BASIC_REQUEST = {
 }
 
 describe("Environment variable stripping", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     capturedQueryOptions = null
-    clearSessionCache()
+    await clearSessionCache()
     // Save current env
     for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"]) {
       savedEnv[key] = process.env[key]
@@ -185,6 +185,7 @@ describe("Environment variable stripping", () => {
     // Consume the stream to trigger the query
     await res.text()
     expect(capturedQueryOptions).toBeDefined()
+    expect(capturedQueryOptions.env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBe("1")
     expect(capturedQueryOptions.env.ANTHROPIC_API_KEY).toBeUndefined()
     expect(capturedQueryOptions.env.ANTHROPIC_BASE_URL).toBeUndefined()
   })
@@ -200,12 +201,13 @@ describe("SDK model pin injection (fixes #419)", () => {
     "MERIDIAN_DEFAULT_OPUS_MODEL",
     "MERIDIAN_DEFAULT_SONNET_MODEL",
     "MERIDIAN_DEFAULT_HAIKU_MODEL",
+    "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK",
   ]
   const savedModelEnv: Record<string, string | undefined> = {}
 
-  beforeEach(() => {
+  beforeEach(async () => {
     capturedQueryOptions = null
-    clearSessionCache()
+    await clearSessionCache()
     for (const k of modelEnvKeys) {
       savedModelEnv[k] = process.env[k]
       delete process.env[k]
@@ -226,7 +228,26 @@ describe("SDK model pin injection (fixes #419)", () => {
     expect(capturedQueryOptions.env.ANTHROPIC_DEFAULT_FABLE_MODEL).toBe("claude-fable-5-1")
     expect(capturedQueryOptions.env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe("claude-opus-5-5")
     expect(capturedQueryOptions.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("claude-sonnet-5-5")
-    expect(capturedQueryOptions.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe("claude-haiku-4-5")
+    expect(capturedQueryOptions.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe("claude-haiku-5-5")
+    expect(capturedQueryOptions.env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBeUndefined()
+  })
+
+  it("explicit model requests disable alternate-model refusal fallback over inherited false", async () => {
+    process.env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK = "false"
+    const app = createTestApp()
+    const res = await post(app, { ...BASIC_REQUEST, model: "claude-opus-5-5" })
+    expect(res.status).toBe(200)
+    expect(capturedQueryOptions.env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe("claude-opus-5-5")
+    expect(capturedQueryOptions.env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBe("1")
+    expect(capturedQueryOptions.env.CLAUDE_CODE_DISABLE_REFUSAL_RETRY).toBe(process.env.CLAUDE_CODE_DISABLE_REFUSAL_RETRY)
+  })
+
+  it("bare aliases preserve inherited alternate-model refusal fallback settings", async () => {
+    process.env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK = "false"
+    const app = createTestApp()
+    const res = await post(app, { ...BASIC_REQUEST, model: "opus" })
+    expect(res.status).toBe(200)
+    expect(capturedQueryOptions.env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBe("false")
   })
 
   it("explicit claude-opus-4-6 requests pin the SDK env to 4.6", async () => {
@@ -239,6 +260,12 @@ describe("SDK model pin injection (fixes #419)", () => {
     const app = createTestApp()
     await post(app, { ...BASIC_REQUEST, model: "claude-fable-5" })
     expect(capturedQueryOptions.env.ANTHROPIC_DEFAULT_FABLE_MODEL).toBe("claude-fable-5")
+  })
+
+  it("explicit claude-fable-5-2 requests pin the SDK env to Fable 5.2", async () => {
+    const app = createTestApp()
+    await post(app, { ...BASIC_REQUEST, model: "claude-fable-5-2" })
+    expect(capturedQueryOptions.env.ANTHROPIC_DEFAULT_FABLE_MODEL).toBe("claude-fable-5-2")
   })
 
   it("explicit claude-fable-5-1 requests pin the SDK env to Fable 5.1", async () => {
@@ -270,6 +297,15 @@ describe("SDK model pin injection (fixes #419)", () => {
     const app = createTestApp()
     await post(app, { ...BASIC_REQUEST, model: "claude-sonnet-5" })
     expect(capturedQueryOptions.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("claude-sonnet-5")
+  })
+
+  it("bare Haiku uses the new canonical pin and explicit 5.5 beats a legacy shell pin", async () => {
+    const app = createTestApp()
+    await post(app, { ...BASIC_REQUEST, model: "haiku" })
+    expect(capturedQueryOptions.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe("claude-haiku-5-5")
+    process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = "claude-haiku-4-5"
+    await post(app, { ...BASIC_REQUEST, model: "claude-haiku-5-5" })
+    expect(capturedQueryOptions.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe("claude-haiku-5-5")
   })
 
   it("explicit claude-haiku-4-5 requests pin the SDK env to haiku-4-5", async () => {
@@ -335,7 +371,7 @@ describe("SDK model pin injection (fixes #419)", () => {
 
     // Now add a shell env — it wins over MERIDIAN_ too.
     process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = "claude-opus-shell-wins"
-    clearSessionCache()
+    await clearSessionCache()
     const app2 = createTestApp()
     await post(app2, BASIC_REQUEST)
     expect(capturedQueryOptions.env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe("claude-opus-shell-wins")

@@ -28,6 +28,7 @@ function ctx(overrides: Partial<QueryContext> = {}): QueryContext {
     envOverrides: undefined,
     hasDeferredTools: false,
     isUndo: false,
+    transcriptRetentionDays: 0,
     blockedTools: BLOCKED_BUILTIN_TOOLS,
     incompatibleTools: CLAUDE_CODE_ONLY_TOOLS,
     mcpServerName: MCP_SERVER_NAME,

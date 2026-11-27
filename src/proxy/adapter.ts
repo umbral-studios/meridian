@@ -14,7 +14,7 @@ export type RoutingTurnIdentity = Readonly<{
   readonly turnId: string
   /** Signed wall-clock issue time used as a durable anti-replay high-water mark. */
   readonly issuedAt: number
-  readonly generation: "opencode-v1" | "opencode-v2-beta-18314" | "opencode-v2-2.0.16"
+  readonly generation: "opencode-v1" | "opencode-v2-beta-18314" | "opencode-v2-2.0.16" | "pi-1"
 }>
 
 /**
@@ -48,6 +48,22 @@ export interface AgentIdentity {
   getParentSessionId?(c: Context, body?: unknown): string | undefined
 
   /**
+   * Optional key of the conversation this request belongs to, for clients
+   * whose subagents carry session keys of their own. Requests under one root
+   * share account routing — the sticky assignment and the priority
+   * assignment — so a subagent lands on its parent's account.
+   *
+   * Everything else stays on `getSessionId`: the session mapping, lineage,
+   * the turn lease, the session tree, the durable priority route (coupled to
+   * one session mapping) and the `[1m]` rate-limit bench (scoped per session
+   * so one limited flow never downgrades its siblings).
+   *
+   * Must return a key `getSessionId` produces for the root's own requests.
+   * Undefined, or no method, means the request is its own root.
+   */
+  getRootSessionId?(c: Context, body?: unknown): string | undefined
+
+  /**
    * Optional client-declared agent mode. Adapters own their header/protocol
    * details; the proxy uses the normalized value for model-tier selection.
    */
@@ -65,6 +81,31 @@ export interface AgentIdentity {
    * stale branch, and refusing it is what stops two histories from merging.
    */
   readonly runsConcurrentTurnsPerSessionKey?: boolean
+
+  /**
+   * True when this request is a client side call that carries the
+   * conversation's session key without being a turn of that conversation.
+   *
+   * Such a request never publishes, evicts or recovers the session mapping,
+   * and never takes the session turn lease: it has no turn to serialize.
+   * Unless the adapter sets `forksAuxiliaryRequests`, it also skips lineage
+   * lookup and is answered from a fresh replay. Undefined or false keeps
+   * normal session handling, which is what every client that separates its
+   * side calls by key already gets.
+   */
+  isAuxiliaryRequest?(c: Context, body?: unknown): boolean
+
+  /**
+   * True when this client's auxiliary requests send the conversation's own
+   * system prompt and tools. One that only adds user text after a completed
+   * turn of the conversation is then resumed as an unpublished fork of the
+   * conversation's SDK session (`auxiliaryLineage`), which reads the
+   * conversation's prompt cache instead of writing the whole history again.
+   * A client whose side calls bring their own system prompt or tool set must
+   * not set it: the fork would change the cached prefix and lose the replay
+   * breakpoint consecutive side calls share.
+   */
+  readonly forksAuxiliaryRequests?: boolean
 
   /**
    * Optional trusted identity for a visible human turn.
@@ -124,9 +165,15 @@ export interface AgentIdentity {
 
   /**
    * Remove request-scoped client metadata before lineage hashing while keeping
-   * the original request body untouched for model execution. Implementations
-   * must preserve message count and order because SDK UUIDs and resume indexes
-   * are aligned by message position.
+   * the original request body untouched for model execution.
+   *
+   * SDK UUIDs and resume indexes are aligned by message position, so
+   * implementations must preserve message count and order (#879). The one
+   * owner-approved exception (2026-11-22, #1396) is the Claude Code adapter
+   * dropping a trailing `system` turn that holds only its one-request batching
+   * reminder; no other adapter may drop a message. The server records the
+   * reply's SDK UUID at the returned array's length (`replyPosition`), which is
+   * where the client puts the reply in its next request.
    */
   canonicalizeMessagesForLineage?(
     messages: Array<{ role: string; content: unknown }>,
@@ -154,6 +201,15 @@ export interface AgentIdentity {
    * as "opencode" to a model on an adapter that is not OpenCode (#893).
    */
   getPassthroughMcpName?(): string
+}
+
+/** The account-routing key for a request: its declared root, else its own session key. */
+export function rootSessionIdOf(
+  adapter: Pick<AgentIdentity, "getSessionId" | "getRootSessionId">,
+  c: Context,
+  body?: unknown,
+): string | undefined {
+  return adapter.getRootSessionId?.(c, body) ?? adapter.getSessionId(c, body)
 }
 
 /**
@@ -245,19 +301,19 @@ export interface AgentAdapter extends AgentIdentity {
   getCoreToolNames?(): readonly string[]
 
   /**
-   * SDK setting sources to load for this agent.
+   * SDK setting sources for SDK-owned tool execution.
    *
    * Controls whether CLAUDE.md files, user settings, and project settings
-   * are loaded by the SDK subprocess. This is what makes Claude "know"
-   * about your project instructions and personal preferences.
+   * are loaded by the SDK subprocess outside passthrough. Passthrough always
+   * uses an empty list because client-owned tools and instructions must not
+   * inherit executable integrations or guidance from the proxy host.
    *
    * - `['user', 'project']` — load ~/.claude/CLAUDE.md and .claude/CLAUDE.md
    * - `['project']` — load only project-level CLAUDE.md
    * - `[]` or undefined — isolation mode (no filesystem settings loaded)
    *
-   * Agents that manage their own context (OpenCode, ForgeCode) should return
-   * empty/undefined. Agents that want full Claude Code behavior (Crush, Pi)
-   * should return `['user', 'project']`.
+   * This preference and the claudeMd feature selection are ignored during
+   * client-owned passthrough; explicit SDK hooks and memory settings remain.
    */
   getSettingSources?(): SettingSource[]
 

@@ -1,7 +1,17 @@
 import { z } from "zod"
 
 export class AntigravityError extends Error {
-  constructor(message: string, readonly status = 400, readonly type = "invalid_request_error", readonly retryAfter = status === 429 ? 60 : status === 503 ? 5 : undefined) { super(message) }
+  // Plain fields rather than parameter properties: Node runs this file with
+  // type stripping only, which refuses syntax that needs transforming.
+  readonly status: number
+  readonly type: string
+  readonly retryAfter: number | undefined
+  constructor(message: string, status = 400, type = "invalid_request_error", retryAfter: number | undefined = status === 429 ? 60 : status === 503 ? 5 : undefined) {
+    super(message)
+    this.status = status
+    this.type = type
+    this.retryAfter = retryAfter
+  }
 }
 
 /** Preserve actionable account failures without retrying a potentially executed tool. */
@@ -41,7 +51,9 @@ const schema = z.object({
   model: z.string().min(1).max(200).regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/),
   messages: z.array(message).min(1),
   system: z.union([z.string(), z.array(textBlock)]).optional(),
-  tools: z.array(z.object({ name: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/), description: z.string().optional(), input_schema: z.record(z.string(), z.unknown()) })).max(128).default([]),
+  // A catalog is not an execution batch. The CLI accepts larger MCP catalogs;
+  // retain per-tool validation and the runtime's separate action limits.
+  tools: z.array(z.object({ name: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/), description: z.string().optional(), input_schema: z.record(z.string(), z.unknown()) })).default([]),
   stream: z.boolean().default(false), max_tokens: z.number().int().positive().optional(),
   tool_choice: z.discriminatedUnion("type", [
     z.object({ type: z.enum(["auto", "any"]), disable_parallel_tool_use: z.boolean().optional() }).strict(),
@@ -67,10 +79,152 @@ export type AgMessage = z.infer<typeof message>
 export type AgBlock = z.infer<typeof block>
 export type AgCall = z.infer<typeof callBlock>
 export type AgResult = z.infer<typeof resultBlock>
-export function parseAgRequest(value: unknown, adaptThinkingBudgets = false): AgRequest {
-  const parsed = schema.safeParse(value)
+const KNOWN_MESSAGE_BLOCKS = new Set(["text", "image", "document", "audio", "video", "tool_use", "tool_result"])
+const DROPPED_THINKING_BLOCKS = new Set(["thinking", "redacted_thinking"])
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+const syntheticSteering = new WeakSet<object>()
+function boundedDescription(text: string): string {
+  const limit = 20_000
+  if (text.length <= limit) return text
+  const end = (text.charCodeAt(limit - 1) & 0xFC00) === 0xD800 && (text.charCodeAt(limit) & 0xFC00) === 0xDC00 ? limit - 1 : limit
+  return text.slice(0, end) + "...(truncated)"
+}
+function describeUnknownBlock(block: Record<string, unknown>): string {
+  const type = typeof block.type === "string" ? block.type : "unknown"
+  if (type === "tool_reference" && typeof block.tool_name === "string") return boundedDescription(`[tool reference: ${block.tool_name}]`)
+  const body: Record<string, unknown> = {}
+  for (const [key, val] of Object.entries(block)) {
+    if (key !== "type" && key !== "cache_control") body[key] = val
+  }
+  try {
+    return boundedDescription(`[${type}] ${JSON.stringify(body) ?? "{}"}`)
+  } catch (error) {
+    if (error instanceof RangeError || error instanceof TypeError) throw new AntigravityError("Unknown content block cannot be represented as text")
+    throw error
+  }
+}
+function normalizeBlockList(blocksInput: unknown[], insideResult: boolean): unknown[] {
+  const out: unknown[] = []
+  for (const item of blocksInput) {
+    if (!isRecord(item) || typeof item.type !== "string") { out.push(item); continue }
+    if (DROPPED_THINKING_BLOCKS.has(item.type)) continue
+    if (!insideResult && item.type === "tool_result" && Array.isArray(item.content)) {
+      out.push({ ...item, content: normalizeBlockList(item.content, true) })
+    } else if (KNOWN_MESSAGE_BLOCKS.has(item.type)) {
+      out.push(item)
+    } else {
+      out.push({ type: "text", text: describeUnknownBlock(item) })
+    }
+  }
+  return out
+}
+function systemMessageText(content: unknown): string | undefined {
+  if (typeof content === "string") return content
+  if (Array.isArray(content) && content.every(item => isRecord(item) && item.type === "text" && typeof item.text === "string")) {
+    return content.map(item => (item as { text: string }).text).join("\n")
+  }
+  return undefined
+}
+const VALID_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/
+const HOSTED_SERVER_TOOL_TYPE = /^(web_search|web_fetch|code_execution)_/
+
+function isEmptyMessageContent(content: AgMessage["content"]): boolean {
+  if (typeof content === "string") return content.trim().length === 0
+  if (content.length === 0) return true
+  return content.every(block => block.type === "text" && block.text.trim().length === 0)
+}
+
+function normalizeAgRequestInput(value: unknown): { value: unknown; droppedTools: string[]; steering: Map<number, number[]> } {
+  const steering = new Map<number, number[]>()
+  if (!isRecord(value)) return { value, droppedTools: [], steering }
+  const next: Record<string, unknown> = { ...value }
+  if (Array.isArray(value.messages)) {
+    const messages: unknown[] = []
+    let pendingSystemTexts: string[] = []
+    const flushPendingSystem = () => {
+      if (!pendingSystemTexts.length) return
+      const text = pendingSystemTexts.join("\n\n")
+      pendingSystemTexts = []
+      steering.set(messages.length, [0])
+      messages.push({ role: "user", content: [{ type: "text", text }] })
+    }
+    for (const [index, msg] of value.messages.entries()) {
+      if (!isRecord(msg)) { flushPendingSystem(); messages.push(msg); continue }
+      if (msg.role === "system") {
+        const text = systemMessageText(msg.content)
+        if (text !== undefined) {
+          if (text.trim()) pendingSystemTexts.push(`[system]\n${text}`)
+          continue
+        }
+      }
+      // Coalesce synthetic [system] blocks into the immediately following user message
+      // (retaining order) so role:system between assistant tool_use and user tool_result
+      // keeps strict pending-pair validation intact without merging unrelated user turns.
+      if (msg.role === "user" && pendingSystemTexts.length && (typeof msg.content === "string" || Array.isArray(msg.content))) {
+        const prefixBlocks = pendingSystemTexts.map(text => ({ type: "text", text }))
+        steering.set(messages.length, prefixBlocks.map((_, at) => at))
+        pendingSystemTexts = []
+        const userBlocks = typeof msg.content === "string"
+          ? (msg.content.trim() ? [{ type: "text", text: msg.content }] : [])
+          : normalizeBlockList(msg.content, false)
+        messages.push({ ...msg, content: [...prefixBlocks, ...userBlocks] })
+        continue
+      }
+      flushPendingSystem()
+      if (Array.isArray(msg.content)) {
+        const normalized = normalizeBlockList(msg.content, false)
+        if (normalized.length === 0 && msg.content.length > 0 && (msg.role === "assistant" || (msg.role === "user" && index < value.messages.length - 1))) continue
+        messages.push({ ...msg, content: normalized })
+      } else {
+        messages.push(msg)
+      }
+    }
+    flushPendingSystem()
+    next.messages = messages
+  }
+  const dropped = new Set<string>()
+  if (Array.isArray(value.tools)) {
+    const kept: unknown[] = []
+    for (const tool of value.tools) {
+      if (
+        isRecord(tool) &&
+        typeof tool.type === "string" &&
+        HOSTED_SERVER_TOOL_TYPE.test(tool.type) &&
+        tool.input_schema === undefined &&
+        typeof tool.name === "string" &&
+        VALID_TOOL_NAME.test(tool.name) &&
+        (tool.description === undefined || typeof tool.description === "string")
+      ) {
+        dropped.add(tool.name)
+        continue
+      }
+      kept.push(tool)
+    }
+    if (dropped.size) {
+      next.tools = kept
+      const keptNames = new Set(kept.filter(isRecord).map(t => t.name).filter((n): n is string => typeof n === "string"))
+      if (isRecord(value.tool_choice)) {
+        const tc = value.tool_choice
+        if (schema.shape.tool_choice.safeParse(tc).success && ((tc.type === "tool" && typeof tc.name === "string" && dropped.has(tc.name) && !keptNames.has(tc.name)) || (tc.type === "any" && !kept.length))) {
+          const { name: _name, ...rest } = tc
+          next.tool_choice = { ...rest, type: "auto" }
+        }
+      }
+    }
+  }
+  return { value: next, droppedTools: Array.from(dropped), steering }
+}
+export function parseAgRequestWithMeta(value: unknown, adaptThinkingBudgets = false): { request: AgRequest; droppedTools: string[] } {
+  const normalized = normalizeAgRequestInput(value)
+  const parsed = schema.safeParse(normalized.value)
   if (!parsed.success) throw new AntigravityError("Antigravity supports text, images, documents and adapted media; invalid or unsupported request: " + parsed.error.issues.map(i => i.path.join(".") + " " + i.message).join("; "))
   const request = parsed.data
+  for (const [messageIndex, indices] of normalized.steering) {
+    const content = request.messages[messageIndex]!.content
+    if (Array.isArray(content)) for (const index of indices) syntheticSteering.add(content[index]!)
+  }
   if (request.thinking?.type === "enabled") {
     if (!adaptThinkingBudgets) throw new AntigravityError("Numeric thinking budgets require MERIDIAN_AGY_ADAPT_THINKING_BUDGETS=1; this maps budgets to approximate Gemini effort, not token limits")
     const family = /^(gemini-[a-zA-Z0-9._-]+)-(low|medium|high)$/.exec(request.model)?.[1]
@@ -87,9 +241,10 @@ export function parseAgRequest(value: unknown, adaptThinkingBudgets = false): Ag
     request.output_config = { ...request.output_config, format: request.output_format }
     delete request.output_format
   }
-  for (const key of ["temperature", "top_p", "top_k", "betas"]) {
-    if (request[key] !== undefined) throw new AntigravityError(`Antigravity does not support ${key}`)
+  for (const key of ["temperature", "top_p", "top_k"] as const) {
+    delete request[key]
   }
+  if (request.betas !== undefined) throw new AntigravityError("Antigravity does not support betas")
   if (request.output_config?.effort && !request.model.endsWith("-" + request.output_config.effort)) throw new AntigravityError("This agy model does not support the requested effort override; select the matching low/medium/high model slug from /v1/models")
   const choice = request.tool_choice
   if (choice?.type === "tool" && !request.tools.some(t => t.name === choice.name)) throw new AntigravityError("tool_choice names an unknown tool")
@@ -97,6 +252,7 @@ export function parseAgRequest(value: unknown, adaptThinkingBudgets = false): Ag
 
   if (new Set(request.tools.map(t => t.name)).size !== request.tools.length) throw new AntigravityError("Duplicate tool names")
   if (request.messages.at(-1)?.role !== "user") throw new AntigravityError("The last message must be a user message")
+  if (isEmptyMessageContent(request.messages.at(-1)!.content)) throw new AntigravityError("The last user message must not be empty")
   // A replay must never turn an unpaired historical action into a fresh instruction.
   const seen = new Set<string>()
   let pending = new Set<string>()
@@ -116,7 +272,10 @@ export function parseAgRequest(value: unknown, adaptThinkingBudgets = false): Ag
     if (pending.size) throw new AntigravityError("Missing historical tool result")
     pending = new Set(content.filter(b => b.type === "tool_use").map(b => b.id))
   }
-  return request
+  return { request, droppedTools: normalized.droppedTools }
+}
+export function parseAgRequest(value: unknown, adaptThinkingBudgets = false): AgRequest {
+  return parseAgRequestWithMeta(value, adaptThinkingBudgets).request
 }
 export function blocks(message: AgMessage): AgBlock[] {
   return typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content
@@ -159,7 +318,7 @@ export function toolChoiceInstruction(request: AgRequest): string {
     : "Choose whether to call a client tool or answer the user."
   return instruction + (parallelAgTool(request) ? `\nFor independent parallel client actions, call the meridian_client MCP tool ${parallelAgTool(request)!.name} with {calls:[{name,arguments},...]}. It delivers those calls together to the client.\n` + JSON.stringify(parallelAgTool(request)) : "") + "\nThe complete client tool definitions for this response follow. Use these exact schemas; do not read CLI metadata files to discover tools.\n" + JSON.stringify(availableAgTools(request))
 }
-export function renderAgPrompt(request: AgRequest, nativeTools: string[] = []): string {
+export function renderAgPrompt(request: AgRequest, nativeTools: string[] = [], omitted = false): string {
   return [
     "You are serving a client through Meridian. Follow the client's instructions and answer its latest user message.",
     "The JSON below is the client's conversation history. Historical tool_use/tool_result pairs are already completed; do not repeat them. Client tools are provided by meridian_client MCP. Native view_file is allowed only for exact Meridian attachment paths, and finish only for a requested schema. " + (nativeTools.length ? "The operator also enables these native tools: " + nativeTools.join(", ") + ". Use these when the client requests native capabilities. Native subagents must use Workspace inherit and TypeName self, research, or browser; await their completion before answering. Never schedule background work." : "All other built-in tools and native subagents are disabled.") + " Other host filesystem paths and shell commands remain forbidden. Client-owned delegation tools are also allowed and execute in the client.",
@@ -170,8 +329,121 @@ export function renderAgPrompt(request: AgRequest, nativeTools: string[] = []): 
     request.output_config?.format ? "Submit the final response using the native finish tool. The full client schema below is authoritative; Meridian validates all its constraints even when the CLI transport cannot express them. Intermediate tool calls are allowed when the client permits them.\n" + JSON.stringify(request.output_config.format.schema) : "",
     "Image attachment references are created by Meridian from client-supplied bytes. Inspect each relevant attachment with view_file using its exact absolute path. Those are the only permitted filesystem reads.",
     "Client system instructions:\n" + (typeof request.system === "string" ? request.system : request.system?.map(b => b.text).join("\n") ?? ""),
+    omitted ? AG_OMIT_NOTE : "",
     "Client conversation:\n" + JSON.stringify(request.messages),
   ].filter(Boolean).join("\n\n")
+}
+
+// NOTE: agy keeps only about 192,000 bytes of one user input step (`max_tokens_per_user_input_step`, present in 1.2.7
+// through 1.3.5 and apparently set by the service) and silently drops the rest. The history is the end of the prompt,
+// so the newest messages and tool results are what disappears. Measured in UTF-8 bytes for English, JSON-heavy and
+// Chinese text alike; JSON escaping is not counted twice.
+export const AG_MAX_PROMPT_BYTES = 190_000
+export function agClientToolCallLimit(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.MERIDIAN_AGY_MAX_TOOL_CALLS
+  if (raw === undefined || raw === "") return 256
+  const limit = Number(raw)
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 65_536) throw new Error("MERIDIAN_AGY_MAX_TOOL_CALLS must be an integer from 1 to 65536")
+  return limit
+}
+const AG_OMIT_NOTE = "To fit Antigravity's input limit, Meridian omitted the middle of some larger tool results, tool arguments or messages (marked \"omitted by Meridian\"). Re-read anything you still need, in smaller parts if it is large."
+/** MERIDIAN_AGY_MAX_PROMPT_BYTES overrides the prompt byte limit; 0 disables it. */
+export function agPromptByteLimit(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.MERIDIAN_AGY_MAX_PROMPT_BYTES
+  if (raw === undefined || raw === "") return AG_MAX_PROMPT_BYTES
+  const limit = Number(raw)
+  return Number.isSafeInteger(limit) && limit >= 0 ? limit : AG_MAX_PROMPT_BYTES
+}
+function promptTooLong(bytes: number, limit: number): AntigravityError {
+  return new AntigravityError(`prompt is too long: ${bytes} bytes > ${limit} maximum that Antigravity accepts without silently dropping the end of the conversation`)
+}
+/** The newest user message with typed text: the client's current request. */
+function latestTypedRequest(messages: AgMessage[]): number {
+  for (let at = messages.length - 1; at >= 0; at--) {
+    const { role, content } = messages[at]!
+    if (role === "user" && (typeof content === "string" ? content.trim() : content.some(b => b.type === "text" && b.text.trim() && !syntheticSteering.has(b)))) return at
+  }
+  return -1
+}
+/** Text with its middle replaced by a marker, or undefined when that would not make it shorter. */
+function omitMiddle(text: string, keep: number, min: number): string | undefined {
+  if (text.length <= min) return undefined
+  // A cut inside a surrogate pair would leave a lone surrogate in the kept head or tail, so move it inward.
+  const isLow = (at: number) => (text.charCodeAt(at) & 0xFC00) === 0xDC00, isHigh = (at: number) => (text.charCodeAt(at) & 0xFC00) === 0xD800
+  const headEnd = keep > 0 && isHigh(keep - 1) && isLow(keep) ? keep - 1 : keep
+  const tailStart = keep > 0 && isLow(text.length - keep) && isHigh(text.length - keep - 1) ? text.length - keep + 1 : text.length - keep
+  const out = `${text.slice(0, headEnd)}\n[... ${tailStart - headEnd} chars omitted by Meridian: Antigravity input limit; re-read if needed ...]\n${text.slice(tailStart)}`
+  return out.length < text.length ? out : undefined
+}
+/** Every string leaf of a JSON value shrunk, keys, array shape and other values unchanged; the same value when nothing qualified. */
+function omitDeep(value: unknown, cut: (text: string) => string | undefined): unknown {
+  if (typeof value === "string") return cut(value) ?? value
+  if (Array.isArray(value)) { const items = value.map(item => omitDeep(item, cut)); return items.some((item, i) => item !== value[i]) ? items : value }
+  if (value && typeof value === "object") { const entries = Object.entries(value).map(([key, item]) => [key, omitDeep(item, cut)] as const); return entries.some(([key, item]) => item !== (value as Record<string, unknown>)[key]) ? Object.fromEntries(entries) : value }
+  return value
+}
+type OmitKind = "result" | "use" | "text"
+type Loose = { type?: string; text?: string; content?: unknown; input?: Record<string, unknown> }
+/** One message with one kind of content shrunk (tool results, tool_use arguments or text); the same object when nothing qualified. */
+function omitIn(message: AgMessage, kind: OmitKind, keep: number, min: number, protectSteering = false): AgMessage {
+  const cut = (text: string) => omitMiddle(text, keep, min)
+  const text = (b: Loose): Loose => { const t = typeof b.text === "string" ? cut(b.text) : undefined; return t === undefined ? b : { ...b, text: t } }
+  if (typeof message.content === "string") { const t = kind === "text" ? cut(message.content) : undefined; return t === undefined ? message : { ...message, content: t } }
+  let changed = false
+  const content = (message.content as Loose[]).map(b => {
+    let next = b
+    if (kind === "text" && b.type === "text" && !(protectSteering && syntheticSteering.has(b))) next = text(b)
+    else if (kind === "result" && b.type === "tool_result") {
+      if (typeof b.content === "string") { const t = cut(b.content); if (t !== undefined) next = { ...b, content: t } }
+      else if (Array.isArray(b.content)) { const parts = (b.content as Loose[]).map(part => part.type === "text" ? text(part) : part); if (parts.some((part, i) => part !== (b.content as Loose[])[i])) next = { ...b, content: parts } }
+    } else if (kind === "use" && b.type === "tool_use" && b.input) {
+      const input = omitDeep(b.input, cut)
+      if (input !== b.input) next = { ...b, input: input as Record<string, unknown> }
+    }
+    if (next !== b) changed = true
+    return next
+  })
+  return changed ? { ...message, content } as AgMessage : message
+}
+/**
+ * renderAgPrompt plus an optional suffix, kept within `limit` bytes instead of letting agy drop the newest messages.
+ * Shrinks the oldest large content first, to head-and-tail snippets and then to markers: tool results, tool_use
+ * arguments and long text before the client's current request; then older tool work and assistant text since it;
+ * last, the newest round's tool results and arguments, including tool results sent with the request. The request's
+ * own text is never shrunk: when it alone does not fit, the request fails with a 400 prompt-too-long error. Under the
+ * limit the prompt is unchanged.
+ */
+export function renderAgPromptWithinLimit(request: AgRequest, nativeTools: string[] = [], suffix = "", limit = agPromptByteLimit()): string {
+  const full = renderAgPrompt(request, nativeTools) + suffix
+  if (!limit || Buffer.byteLength(full) <= limit) return full
+  const current = latestTypedRequest(request.messages)
+  const lastAssistant = request.messages.findLastIndex(m => m.role === "assistant"), lastUser = request.messages.findLastIndex(m => m.role === "user")
+  // Tool results that arrive with the request (some clients add text next to them) count as the newest round.
+  const newest = new Set([lastAssistant, lastUser, current].filter(at => at >= 0 && at >= current))
+  const size = (message: AgMessage) => Buffer.byteLength(JSON.stringify(message))
+  let messages = request.messages, changed = false
+  let excess = Buffer.byteLength(full) - limit + Buffer.byteLength(AG_OMIT_NOTE) + 2
+  const render = () => renderAgPrompt({ ...request, messages }, nativeTools, true) + suffix
+  const range = (from: number, to: number) => Array.from({ length: Math.max(0, to - from) }, (_, i) => from + i)
+  const phases: Array<{ at: number[]; kinds: readonly OmitKind[]; passes: readonly (readonly [number, number])[] }> = [
+    { at: range(0, current), kinds: ["result", "use", "text"], passes: [[300, 2000], [0, 200]] },
+    { at: range(current + 1, messages.length).filter(at => !newest.has(at)), kinds: ["result", "use", "text"], passes: [[300, 2000], [0, 200]] },
+    { at: [...newest].sort((a, b) => a - b), kinds: ["result", "use"], passes: [[4000, 10000], [1000, 2500]] },
+  ]
+  for (const { at, kinds, passes } of phases) for (const [keep, min] of passes) for (const kind of kinds) for (const i of at) {
+    const next = omitIn(messages[i]!, kind, keep, min, i > current)
+    if (next === messages[i]) continue
+    if (!changed) { messages = [...messages]; changed = true }
+    excess -= size(messages[i]!) - size(next)
+    messages[i] = next
+    if (excess > 0) continue
+    const prompt = render(), over = Buffer.byteLength(prompt) - limit
+    if (over <= 0) return prompt
+    excess = over
+  }
+  const prompt = changed ? render() : full, bytes = Buffer.byteLength(prompt)
+  if (bytes > limit) throw promptTooLong(bytes, limit)
+  return prompt
 }
 
 export type AgEvent =

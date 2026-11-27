@@ -13,7 +13,7 @@ import { describe, it, expect, mock, beforeAll, beforeEach, afterEach } from "bu
 import { installSdkMock } from "./sdkMock"
 import { installLoggerMock } from "./loggerMock"
 import { installMcpToolsMock } from "./mcpToolsMock"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { lookupSharedSession, setSessionStoreDir, storeSharedSession } from "../proxy/sessionStore"
@@ -32,7 +32,7 @@ afterEach(async () => {
 let queryCalls: any[] = []
 let scripted: any[][] = []
 let mockBaseSessionId = "test-session"
-let queryMutation: ((params: any) => void) | undefined
+let queryMutation: ((params: any) => void | Promise<void>) | undefined
 const initialManagedSessionId = () => queryCalls[0]?.options?.sessionId ?? mockBaseSessionId
 
 import { resolveMockSdkSessionId } from "./helpers"
@@ -40,9 +40,10 @@ import { resolveMockSdkSessionId } from "./helpers"
 installSdkMock(() => ({
   query: (params: any) => {
     queryCalls.push(params)
-    queryMutation?.(params)
+    const mutation = queryMutation?.(params)
     const messages = scripted.shift() ?? []
     return (async function* () {
+      await mutation
       const returnedSessionId = resolveMockSdkSessionId(params.options, mockBaseSessionId)
       const preHook = params.options?.hooks?.PreToolUse?.[0]?.hooks?.[0]
       const hookPromises: Promise<unknown>[] = []
@@ -54,6 +55,13 @@ installSdkMock(() => ({
             tool_input: m.input,
           }, undefined, { signal: new AbortController().signal })))
           continue
+        }
+        if (m?.__untilAbort) {
+          // The SDK ends its stream without an error when the request is
+          // aborted mid-turn: no terminal events, no throw.
+          const signal: AbortSignal | undefined = params.options?.abortController?.signal
+          if (signal && !signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }))
+          return
         }
         if (m?.__throw) {
           await Promise.allSettled(hookPromises)
@@ -71,8 +79,9 @@ installSdkMock(() => ({
   tool: () => ({}),
 }), "silent-turn-recovery.test.ts")
 
+let loggedEvents: Array<{ event: string; data: any }> = []
 installLoggerMock(() => ({
-  claudeLog: () => {},
+  claudeLog: (event: string, data: any) => { loggedEvents.push({ event, data }) },
   withClaudeLogContext: (_ctx: any, fn: any) => fn(),
 }))
 
@@ -83,7 +92,7 @@ installMcpToolsMock(() => ({
   }),
 }))
 
-const { createProxyServer } = await import("../proxy/server")
+const { createProxyServer, initializeProxyBookkeeping } = await import("../proxy/server")
 const { diagnosticLog, telemetryStore } = await import("../telemetry")
 
 const ev = (event: any) => ({
@@ -197,6 +206,7 @@ describe("silent-turn recovery", () => {
     savedSwitch = process.env.MERIDIAN_SILENT_TURN_RECOVERY
     delete process.env.MERIDIAN_SILENT_TURN_RECOVERY
     queryCalls = []
+    loggedEvents = []
     scripted = []
     queryMutation = undefined
     mockBaseSessionId = `test-session-${crypto.randomUUID()}`
@@ -337,14 +347,14 @@ describe("silent-turn recovery", () => {
       [forkEv({ type: "message_start", message: { id: "m2", type: "message", role: "assistant", content: [], model: "claude-sonnet-4-5-20250929", stop_reason: null, usage: { input_tokens: 5, output_tokens: 0 } } }),
        ...forkTextBlock(0, "must stay unpublished"), ...forkMsgEnd()],
     ]
-    queryMutation = () => {
+    queryMutation = async () => {
       if (queryCalls.length !== 2) return
       queryMutation = undefined
       const current = lookupSharedSession(sessionKey)
       if (!current) throw new Error("missing mapping before recovery CAS race")
       // Another writer advances the exact durable generation after recovery
       // attached its source, but before the fork can publish.
-      storeSharedSession(sessionKey, current.claudeSessionId)
+      await storeSharedSession(sessionKey, current.claudeSessionId)
     }
 
     const body = await read(await post(app, REQUEST, sessionKey))
@@ -388,6 +398,67 @@ describe("silent-turn recovery", () => {
     expect(queryCalls[2].options.resume).toBe(queryCalls[1].options.sessionId)
   })
 
+  // NOTE: agent-specific (claude-code). A trailing system turn holding only the
+  // batching reminder is left out of the lineage, so the reply sits one index
+  // earlier than the request's last message. The recovery fork's UUID map must
+  // end there too, or the stored map runs past the stored message count.
+  for (const backend of ["json", "sqlite"] as const) it(`sizes the recovery fork's UUID map to the lineage after a reminder-only system turn (${backend})`, async () => {
+    const savedMode = process.env.MERIDIAN_BOOKKEEPING
+    process.env.MERIDIAN_BOOKKEEPING = backend
+    let owner: Awaited<ReturnType<typeof initializeProxyBookkeeping>> = undefined
+    let proxy: ReturnType<typeof createProxyServer> | undefined
+    try {
+      owner = await initializeProxyBookkeeping()
+      expect(owner !== undefined).toBe(backend === "sqlite")
+      proxy = createProxyServer({ port: 0, host: "127.0.0.1" })
+      const sessionId = `silent-recovery-reminder-only-${crypto.randomUUID()}`
+      const batching = "First privately list what you need next; then request every item that doesn't depend on another's result in this one response."
+      scripted = [
+        [msgStart(), ...thinkingBlock(), ...emptyTextBlock(1), ...msgEnd()],
+        [forkEv({ type: "message_start", message: { id: "m2", type: "message", role: "assistant", content: [], model: "claude-sonnet-4-5-20250929", stop_reason: null, usage: { input_tokens: 5, output_tokens: 0 } } }),
+         ...forkTextBlock(0, "Recovered after the reminder."), ...forkMsgEnd()],
+      ]
+
+      const body = await read(await proxy.app.fetch(new Request("http://localhost/v1/messages", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": "dummy",
+          "user-agent": "claude-cli/2.1.259",
+          "x-meridian-agent": "claude-code",
+          "x-opencode-session": sessionId,
+        },
+        body: JSON.stringify({
+          ...REQUEST,
+          model: "claude-fable-5-1",
+          metadata: { user_id: JSON.stringify({ session_id: sessionId }) },
+          messages: [
+            { role: "user", content: "summarise the tool output" },
+            { role: "system", content: [{ type: "text", text: batching }] },
+          ],
+        }),
+      })))
+
+      expect(queryCalls.length).toBe(2)
+      expect(body).toContain("Recovered after the reminder.")
+      const stored = lookupSharedSession(sessionId)
+      expect(stored?.claudeSessionId).toBe(queryCalls[1].options.sessionId)
+      expect(stored?.messageCount).toBe(1)
+      expect(stored?.sdkMessageUuids).toEqual([null])
+      expect(existsSync(join(isolatedSessionDir, "session-bookkeeping.sqlite"))).toBe(backend === "sqlite")
+      expect(existsSync(join(isolatedSessionDir, "sessions.json"))).toBe(backend === "json")
+    } finally {
+      try { await proxy?.closeBackend?.() }
+      finally {
+        try { await owner?.close() }
+        finally {
+          if (savedMode === undefined) delete process.env.MERIDIAN_BOOKKEEPING
+          else process.env.MERIDIAN_BOOKKEEPING = savedMode
+        }
+      }
+    }
+  })
+
   it("classifies a message envelope without content blocks as no_blocks", async () => {
     process.env.MERIDIAN_SILENT_TURN_RECOVERY = "0"
     scripted = [[msgStart()]]
@@ -408,6 +479,81 @@ describe("silent-turn recovery", () => {
       .find((entry: any) => entry.requestId === requestId)
     expect(row).toBeDefined()
     expect(row!.contentBlocks).toBe(0)
+  })
+
+  describe("an auxiliary request", () => {
+    const thinkingOpen = () => [
+      msgStart(),
+      ev({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } }),
+      ev({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "" } }),
+    ]
+    const errorsFor = (since: number) => diagnosticLog.getRecent({ since, category: "error" }).map(entry => entry.message)
+
+    // A socket client that hangs up aborts the request signal; the response
+    // body is not cancelled until a later write fails. Abort without reading.
+    // This double does not reproduce the abort-then-recovery ordering of the
+    // real SDK; it guards that an aborted side call leaves the working state.
+    async function abortMidThinking(response: Promise<Response>, abort: AbortController) {
+      const pending = await response
+      while (queryCalls.length === 0) await Bun.sleep(5)
+      await Bun.sleep(20)
+      abort.abort("client left")
+      await Bun.sleep(100)
+      try { await read(pending) } catch {}
+    }
+
+    const CAPTION = "Describe your most recent action in 3-5 words using present tense (-ing)."
+    const auxiliaryRequest = (sessionId: string, signal?: AbortSignal) => new Request("http://localhost/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "user-agent": "claude-cli/2.1.291 (external, sdk-cli)",
+        "x-claude-code-agent-id": "silent-agent",
+        "x-claude-code-request-class": "auxiliary",
+      },
+      body: JSON.stringify({
+        ...REQUEST,
+        metadata: { user_id: JSON.stringify({ session_id: sessionId }) },
+        messages: [
+          { role: "user", content: "run the steps" },
+          { role: "assistant", content: "running" },
+          { role: "user", content: CAPTION },
+        ],
+      }),
+      signal,
+    })
+
+    it("delivers an auxiliary request's silent turn as is, without forking the working session", async () => {
+      const sessionId = `silent-aux-${crypto.randomUUID()}`
+      const workingKey = `${sessionId}:agent:silent-agent`
+      await storeSharedSession(workingKey, "working-sdk-session", 1)
+      const working = lookupSharedSession(workingKey)
+      scripted = [
+        [msgStart(), ...thinkingBlock(), ...emptyTextBlock(1), ...msgEnd()],
+        [msgStart(), ...textBlock(0, "must not be requested"), ...msgEnd()],
+      ]
+      const response = await app.fetch(auxiliaryRequest(sessionId))
+      const body = await read(response)
+      expect(response.status).toBe(200)
+      expect(body).toContain("message_stop")
+      expect(queryCalls.length).toBe(1)
+      expect(lookupSharedSession(workingKey)).toEqual(working)
+      expect(loggedEvents.filter(entry => entry.event.startsWith("response.silent_turn_recovery"))).toEqual([])
+    })
+
+    it("closes an aborted auxiliary request without reaching the working session's recovery state", async () => {
+      const since = Date.now()
+      const sessionId = `silent-aux-abort-${crypto.randomUUID()}`
+      const workingKey = `${sessionId}:agent:silent-agent`
+      await storeSharedSession(workingKey, "working-sdk-session", 1)
+      const working = lookupSharedSession(workingKey)
+      scripted = [[...thinkingOpen(), { __untilAbort: true }], [msgStart(), ...textBlock(0, "must not be requested"), ...msgEnd()]]
+      const abort = new AbortController()
+      await abortMidThinking(app.fetch(auxiliaryRequest(sessionId, abort.signal)), abort)
+      expect(queryCalls.length).toBe(1)
+      expect(errorsFor(since).join("\n")).not.toContain("Session mapping changed before silent recovery fork preparation")
+      expect(lookupSharedSession(workingKey)).toEqual(working)
+    })
   })
 
   it("kill switch keeps detection but skips the extra turn", async () => {

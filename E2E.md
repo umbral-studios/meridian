@@ -1,10 +1,604 @@
+## Signal-stopped Claude Code requests
+
+After building unchanged main and the candidate separately, run
+`scripts/e2e-signal-exit.mjs` with the explicit paths and private read-only
+credential source documented in [the signal-exit evidence](docs/maintenance/SIGNAL_EXIT_TRANSIENT.md).
+It drives the actual Pi provider, Meridian CLI, SDK and live Haiku 5.5 on Linux,
+without starting a Pi session. Require the baseline streamed signal exit to be
+non-retryable, the candidate's to be retryable, and the candidate's normal drain
+to finish admitted work while refusing new turns with 503. This qualifies the
+provider/error policy, not Pi's outer automatic retry loop or interactive UI.
+Review all state-root isolation before starting; never target a managed service.
+
+## Pi extension (#1408)
+
+Three harnesses use the actual Pi CLI with the extension that
+`meridian setup --client pi` installs, or loads directly, in a scratch
+`PI_CODING_AGENT_DIR`:
+
+- `node scripts/e2e-pi-startup.mjs --pi=<pi>` needs no credentials or internet
+  access and makes no model calls (#1476). Against a loopback Meridian that
+  accepts connections but never replies, Pi must answer RPC `get_state` within
+  2 s: with a cold catalog, with a stored one, and offline without contacting
+  Meridian. With a cold catalog it must also select a built-in Meridian model,
+  through `--model meridian/…` and through `defaultProvider`/`defaultModel`
+  beside an Anthropic key. It must keep that model after the background
+  discovery is abandoned, and in print mode send the turn to Meridian without
+  requesting its catalog. Against a responsive stub it must persist the
+  discovered catalog. Every case runs and reports.
+  `--extension=<dir>/plugin/pi/index.ts` runs it against another tree's
+  extension.
+
+- `bun scripts/e2e-pi-extension-side-calls.mjs --pi=<pi>` needs no
+  credentials. It drives Pi's RPC mode against a recording stub with canned SSE
+  replies, through two prompts, a manual `compact` and a third prompt. Each
+  primary request must carry Pi's own session ID as `x-session-affinity`, no
+  `x-meridian-source` and a `pi1` attestation that Meridian verifies for that
+  session, with a distinct turn per prompt. Every compaction request must carry
+  a fresh session key, `x-meridian-source: fork-side-call` and no
+  attestation.
+- `E2E_PLUGIN_PATH=<installed pi-scrub>/dist/index.js bun
+  scripts/e2e-pi-extension.mjs --pi=<pi>` runs Pi print mode through an
+  in-process Meridian and real Claude: a Haiku tool loop, a
+  `MERIDIAN_SOURCE=subagent-e2e` child and Opus 5.5 at high effort. Meridian
+  loads only the named Pi scrub (`E2E_SCRUB_VERSION` pins its version), which
+  must be active and must process the requests. Print mode never discovers,
+  so the harness first runs the extension's discovery against that Meridian
+  and stores the result; `--cold-catalog` skips that, runs every turn on the
+  extension's built-in catalog and asserts that no Meridian catalog is
+  persisted. (That print mode requests no catalog is asserted by the startup
+  harness.) It asserts the wire identity and Meridian's adapter/source
+  telemetry, and reports generation separately.
+
+Pass the Pi executable explicitly. A version manager can select a
+project-local Pi from the working directory. Run under a qualified SQLite
+runtime (see `src/proxy/session/bookkeeping/nativeDatabase.ts`).
+
+Recorded 2026-11-01 on Darwin arm64, Node 22.22.3, Pi 1.4.0 and 1.3.0 (#1476):
+- **Startup harness:** all seven cases pass with the built-in catalog.
+  - main's extension, which fetches the catalog during the cache-only phase,
+    waits 3.6–3.9 s for the hung Meridian and fails every cold Meridian-model
+    case. In print mode it requests the catalog, and on some runs Pi exits
+    before the catalog arrives.
+  - The PR's first head (strict cache-only, `ef3ac97e`) fails the three cold
+    Meridian-model cases.
+- **Interactive mode** has no harness and was checked by hand.
+  - Setup: a scratch `PI_CODING_AGENT_DIR` holding only `settings.json` (and
+    the Anthropic store seed the startup harness writes). `MERIDIAN_BASE_URL`
+    points at a loopback server that accepts connections and never replies.
+  - Run Pi under a terminal (or `python3 -c 'import pty,sys; pty.spawn(sys.argv[1:])' pi …`)
+    with `--no-session --no-extensions -e plugin/pi/index.ts
+    --model meridian/claude-haiku-5-5`.
+  - Result: with the built-in catalog the TUI stays up past 8 s; `ef3ac97e`
+    exits 1 with `Model … not found`.
+- **Side-call harness:** passes on both versions.
+- **Live run:** the Claude harness with `--cold-catalog` (pi-scrub 0.2.3,
+  Pi 1.4.0, read-only credentials, included usage) ran from a cold catalog.
+  The Haiku tool loop stayed on one signed turn, the `subagent-e2e` child kept
+  its source, and Opus 5.5 at high effort answered, with every identity
+  assertion passing. No Meridian catalog was persisted. The scrub processed
+  all 4 requests.
+
+Recorded 2026-10-25 on Darwin arm64, Bun 1.3.14, Node 22.22.3: the side-call
+harness passed on Pi 1.4.0 and 1.3.0, with two compaction requests each. The
+Claude harness passed every identity assertion on Pi 1.4.0, but that first run
+omitted the Pi scrub, and Claude refused all three generations as third-party
+traffic. Rerun the same day with pi-scrub 0.2.2, the harness passed: the
+Haiku tool loop continued on one signed turn and returned the fixture, the
+`subagent-e2e` child answered on the base tier, and Opus 5.5 at high effort
+answered on `opus[1m]`. The scrub was active and processed every request
+without errors. Without the scrub, the same Pi request through the extension
+was still refused; in the first run a plain request through the same server
+succeeded. Paid Extra Usage stayed off.
+
+Recorded 2026-10-25 against the owner's launchd Meridian (main `cb767de`,
+pi-scrub 0.2.0) with Pi 1.4.0 on Claude Max: `pi -c` resumed a saved session
+as `lineage=continuation` with cache reads, and recalled its codeword. An
+in-process foreground child of pi-subagents 0.82.1's builtin `delegate` agent
+went out as `fork-side-call` on `opus[1m]`. That agent appends its prompt, so
+its `<active_agent>` marker sits inside Pi's `<addendum>` section; the
+extension now reads it there, and the same run sent `subagent-delegate` on the
+base `opus` tier while the parent stayed signed on `opus[1m]`
+([evidence](docs/maintenance/evidence/pi-subagents-addendum-20261025/README.md)).
+A live `next-user-turn` promotion remains unqualified: it needs the priority
+account to run out. The promotion path is covered by
+`src/__tests__/priority-routing-integration.test.ts`.
+
+## Recovered passthrough streaming outcome logs
+
+`node scripts/e2e-passthrough-handoff-logging.mjs` compares an unchanged build
+with the candidate through the actual installed Pi AI provider, SDK and native
+Claude Code. It makes two real Haiku requests, each declaring exactly one
+non-deferred client tool; it does not start a Pi session. Set the explicit
+build/provider/executable/credential/scratch parameters and complete the
+pre-start isolation proof described in
+[the evidence record](docs/maintenance/PASSTHROUGH_HANDOFF_LOGGING.md).
+
+Require identical client-visible tool handoffs (`tool_use`, no SSE error),
+baseline `upstream.failed` plus `proxy.anthropic.error`, and candidate only
+`upstream.completed` with `sdkTermination=max_turns` and `recovery=tool_use`.
+The HTTP integration tests additionally cover uncaptured handoffs, truncation,
+empty turns, process-exit stderr, rate-limit refusals and publication conflicts.
+
+## Oh My Pi regrouped user messages
+
+`node scripts/e2e-lineage-regroup-omp.mjs --omp=<omp> --agent-dir=<dir>
+--log=<meridian log> [--model=opus] [--expect=resume|replay]` drives the real
+omp client against a running Meridian (a built tree on a spare port with its
+own `MERIDIAN_CONFIG_DIR` and `MERIDIAN_SESSION_DIR`, output teed to `--log`).
+`--agent-dir` is a scratch `PI_CODING_AGENT_DIR` whose `models.yml` points the
+anthropic provider at that port with `x-meridian-agent: pi`. It inserts a
+reminder-only user message into the scratch session file before the second
+turn and removes it before the third, as omp's idle rebuild and a restart did
+on 2026-11-07, then asserts the third turn resumes. `--expect=replay` asserts
+the pre-fix fresh replay for a before run.
+
+Recorded 2026-11-07 on Linux x64, Node 24.22.2, omp 18.18.0, Claude Code
+2.1.316, `opus` on the owner's Claude subscription: upstream main `cafdcf78`
+replayed the third turn (`lineage=new diverged=modified-history`, prefix
+overlap 2/4, cache_write 7k), the fix resumed it (`lineage=continuation`,
+`Regrouped user messages … 1 run, stored 4 -> incoming 3; resuming.`,
+cache_read 16k, cache_write 46).
+
+## Oh My Pi side calls
+
+`node scripts/e2e-omp-side-call.mjs --omp=<omp> --agent-dir=<dir>
+--log=<meridian log> [--model=opus] [--expect=fork|auxiliary|turn]` drives the
+real omp client against a running Meridian set up as for the regrouped-messages
+harness above. A scratch hook runs one side call through omp's own
+`runEphemeralTurn` (the path of its idle recap and composer predictions) after
+the first turn, then `omp -c` sends the second turn. With `fork` (the default)
+it asserts the side call is served as `lineage=continuation … auxiliary=fork`,
+reads more cache than it writes, and that the second turn resumes the same
+session the side call forked. `auxiliary` asserts a fresh-replay side call,
+`turn` the behaviour without side-call support (the side call resumes the
+conversation as a turn).
+
+Recorded 2026-11-16 on Linux x64, Node 24.22.3, omp 18.20.3, Claude Code
+2.1.316, `opus`: the side call read 15k and wrote 125 cache tokens (2k as a
+fresh replay before); the second turn started while the side call was still
+answering and resumed the first turn's session (`lineage=continuation`, read
+15k, wrote 63). [Evidence](docs/maintenance/evidence/1553-omp-side-call-fork-20261116/README.md).
+
+## Priority affinity across a restart
+
+`node scripts/e2e-priority-restart.mjs --omp=<omp> --profiles=<A>,<B>
+[--cli=dist/cli.js] [--port=3791] [--model=opus] [--expect=retain|move]
+[--profiles-json=<file>]` starts a built Meridian itself (`npm run build`
+first) on a free port with its own config and session dirs, read-only
+credentials, none of the operator's `MERIDIAN_*` variables, and the profile
+list from `~/.config/meridian/profiles.json` (two non-default profiles). Under
+priority order A,B the real omp client sends the first turn; the harness
+restarts Meridian with the order reversed and `omp -c` sends the second.
+`retain` (the default) asserts the second turn stays on A and resumes the
+session (`lineage=continuation`, no refused resume); `move` asserts the
+behaviour before the fix (on B, `diverged=not-found`).
+
+Recorded 2026-11-20 on Linux x64, Node 24.22.3, omp 19.0.1, Claude Code
+2.1.322, `opus`: on main the second turn moved to the other account and
+replayed; with the fix it stayed and read 16k, wrote 72 cache tokens.
+[Evidence](docs/maintenance/evidence/priority-restart-affinity-20261120/README.md).
+
+## Claude Code's own tool search in passthrough (#1478)
+
+`node scripts/e2e-claude-code-tool-search.mjs` runs the real Claude Code client
+against a built Meridian (`npm run build` first). Set `E2E_CLAUDE_BIN` to an
+absolute Claude Code executable. The client gets a stdio MCP server with 22
+`ledger_*` tools and `ENABLE_TOOL_SEARCH` on or off, and is asked to call
+specific tools.
+- **Assertion:** the MCP server's own call log, never model wording. For
+  `--expect=pass`, every target tool was called with the fixture arguments, in
+  order in `--mode=chain`. For `--expect=fail`, none was (the unchanged-main
+  control).
+- **Upstream:** `--upstream=scripted` (the default) points Meridian at a
+  scripted Messages API that applies the API's `tool_reference` rule: a
+  `defer_loading` tool becomes callable only once a reference names it. It
+  needs no credentials and makes no model calls. `--mode=bare-name` scripts a
+  model that copies the name from a `[Tool reference: …]` note verbatim (the
+  #1107 failure). `--upstream=live` uses the default Claude login read-only and
+  requires `E2E_ALLOW_LIVE_MODEL=1`. It sets `MERIDIAN_OPUS_MODEL=opus` so an
+  Opus run cannot bill the `[1m]` variant as Extra Usage.
+- **Exit codes:** 0 for the expected outcome, 1 otherwise, and 2 on a usage,
+  billing or auth refusal. On 2, stop: do not retry on another account.
+
+Recorded 2026-11-02 on Darwin arm64 with Claude Code 2.1.316, Agent SDK 0.2.141
+and Node 22.22.3, during the #1478 review:
+- **Live:** with tool search on, unchanged main fails on Sonnet 5.5, and the
+  fix passes on Sonnet 5.5 and Opus 5.5. The tool-search-off control passes
+  (`deferred=40/44`).
+- **E41:** all four modes pass on the fix and on main.
+- **Scripted:** see the self-test below.
+
+Self-test of this script from the repository, scripted upstream, no model calls:
+- **main `7a971fd1`:** `single`, `chain`, `parallel` and `bare-name` with tool search on, and `single` with it off, all pass. Every rendered reference names the registered `mcp__oc__…` tool.
+- **Before #1478 (`c6ec3a92`):** `single` with tool search on fails as expected: no MCP call, and the inner CLI replaces the reference with `Tool references removed`.
+
+## Asynchronous JSON store and SQLite transaction parity (#1220)
+
+Run the isolated `proxy-session-store-locking`, `priority-session-store`,
+`execution-history-store`, `bookkeeping-cache-publication` and
+`session-cache-clear-completion` test files. JSON gates exercise real file-handle
+sync waits, lock contention, ordered mutations and rollback fallback ownership.
+SQLite gates require synchronous publication callbacks, atomic rollback and
+commit-ordered cache/priority effects. Deliberately yielding the native result
+continuation must fail the SQL authority tests; delaying the headerless rollback
+key capture must fail its JSON store-error fallback test. Restore source bytes
+before qualification.
+
+These checks do not resolve #1220's original live Opus cache-prefix discrepancy.
+Keep the unchanged E41 threshold and original actual-client/model/platform gates;
+recorded metadata and later green runs are not a causal explanation.
+
+## Awaited session-cache cleanup (#1244/#1277)
+
+Run `bun test src/__tests__/session-cache-clear-completion.test.ts` with a
+qualified SQLite runtime. The real native-writer control checks immediate
+memory reset, pending-owner retention, earlier/later FIFO publications and
+best-effort COMMIT failures. Two isolated negative controls remove the cache
+epoch fence or move reset after `await`; both must fail before source bytes
+are restored.
+
+For affected-flow evidence, extend all four E41 modes using
+`scripts/fixtures/session-cache-clear-gate.mjs`. After the existing live
+tool/history/cache assertions, pass the host's real public `clearSessionCache`,
+durable snapshot and supported SDK `getSessionMessages` helpers. The fresh
+turn uses the same installed client plugin and session key with a new human
+turn ID. Assert a completion promise, empty durable mappings, a distinct new
+SDK session and unchanged original history. Preserve the exact controller,
+versions, model identities and joined processes with the evidence. Use the
+independently installed package's exported function for the package arm.
+
+## Antigravity completed-conversation idle window (#1341)
+
+Run `node scripts/e2e-antigravity-idle-conversation.mjs <server.js> <pi-integration.js> <pi-cli.js> <official-agy> <new-report.json> <label>`
+against unchanged main and candidate builds. The gate pins the verified official
+agy1.2.7 macOS ARM64 binary hash and uses actual Pi1.1.0/Gemini3.8FlashLow.
+That pin predates the 1.5.x compatibility gates: until this gate is re-verified
+on macOS with agy 1.5.13 (new binary hash), it cannot run against a current
+build, which refuses 1.2.7.
+It validates the real provider-specific Pi retry integration against a local
+fixture before allowing generation, and retains its request-ID check at native
+admission. The independently installed arm uses the packaged
+`dist/antigravity-clients/pi.js`, not a stand-in extension.
+
+The measured completion-to-next-prompt interval must be longer than the tool
+deadline and shorter than the completed-conversation idle window. Assert the
+same native conversation and `continuation=live`, then require expiry beyond
+the idle deadline. Native readiness checks must not be inserted into the timed
+pause. CLI self-updates are disabled, paid-credit/provider guards remain active,
+and original child/pipe closure and final executable identity are required.
+See [before/after receipts, retained timing failure and limits](docs/maintenance/evidence/1341-idle-window-20261012.md).
+
+## Passthrough history is never compacted by the CLI
+
+Build unchanged main and the candidate separately, then run
+`scripts/e2e-passthrough-autocompact-opencode.mjs` once per arm with
+`E2E_MERIDIAN_ROOT` naming that arm's checkout: `E2E_EXPECT=sdk-compacts` on
+main, `E2E_EXPECT=client-compacts` on the candidate. It installs each arm's V1
+client plugin with `setup --v1`, requires the OpenCode scrub as the only server
+plugin, and grows one passthrough conversation on Haiku 4.5 (declared as a 200k
+window with a 1024-token output cap) until it passes the window. Main must
+show the resumed context collapse while OpenCode never compacted; the candidate
+must keep growing, return prompt-too-long, and continue after OpenCode's own
+compaction. The account comes from a private `E2E_LIVE_PROFILE_FILE` under
+`MERIDIAN_CREDENTIALS_READONLY=1`. See
+[the evidence](docs/maintenance/evidence/passthrough-autocompact-20261118.md).
+
 # End-to-End Testing
+
+## Client-owned tool isolation: model-facing request gate
+
+```sh
+bun scripts/e2e-passthrough-tool-isolation.mjs --baseline --claude-executable=<real-native-claude>
+bun scripts/e2e-passthrough-tool-isolation.mjs --claude-executable=<real-native-claude>
+```
+
+The baseline must fail: it restores the former filesystem-setting/MCP-discovery
+options. A disposable user SessionStart hook advertises a foreign context-mode
+name, and a disposable project MCP server declares that same name. The actual
+Agent SDK and native Claude CLI serialize their **model-facing HTTP request**
+to a loopback responder. Assertions reject either foreign guidance or foreign
+tool declarations and require the client-owned tool and client context to remain.
+This catches contamination even if a model happens to choose the right tool.
+
+The candidate must pass with only `mcp__oc__context-mode_ctx_execute` advertised.
+Reports retain the tool-name list, relevant injected guidance and cleanup result;
+credentials, raw unrelated prompts and the owner's configuration are not copied.
+The source checkout can contain a non-executable CLI fixture: explicitly choose
+the real native binary for this gate. The SDK query has a 60-second bound and
+owned processes/listener are closed before returning.
+
+This is real SDK/CLI **request construction** E2E with a fixture model responder,
+not real model-choice or native OpenCode child acceptance. After activation, run
+an unguided native OpenCode child through the implicated Claude-family route,
+assert its emitted client tool name, and inspect the SDK SessionStart context.
+An isolated hook invocation or one successful tool choice is insufficient.
+
+Passthrough intentionally ignores proxy-host `claudeMd` filesystem sources:
+those sources load executable hooks/plugins as well as markdown. Client-owned
+instructions must arrive in the client system context. Explicit SDK hooks,
+memory settings, preset selection and non-passthrough source selection remain.
+
+Existing native sessions can retain SessionStart guidance injected before this
+isolation policy. Removing a discovery source does not erase saved guidance.
+A fresh client conversation is required to establish an uncontaminated native
+session; do not treat successful resumed tool filtering as proof of clean
+instructions. The owned resumed-session probe in the maintenance evidence
+records this limitation separately from the fresh-session gate.
+
+The actual OpenCode check is `node scripts/e2e-opencode-host-isolation.mjs`.
+Build first. Set absolute `E2E_OPENCODE_BIN` (2.0.31 by default),
+`E2E_NATIVE_BIN`, installed server scrub `E2E_PLUGIN_PATH`, and an owned
+`E2E_EVIDENCE_DIR`; `E2E_MERIDIAN_ROOT` selects the built source or installed
+package. It installs that package's matching V2 client plugin and verifies the
+server scrub before and after the run. Client and proxy projects are distinct.
+The proxy's disposable full instruction sources contain a CLAUDE.md marker,
+SessionStart hook and HTTP MCP server. The client's actual file-read/result
+round must succeed while all three host sources are absent from its native
+model request. `--expect-baseline` requires all three leaks on unchanged main.
+The default upstream is scripted and spends no model requests.
+
+For actual model acceptance, add `--live`, `E2E_ALLOW_LIVE_MODEL=1`, private
+access-only `E2E_LIVE_PROFILE_FILE`, and a fresh read-only
+`E2E_USAGE_GUARD_FILE` establishing included capacity and disabled Extra Usage.
+This gate pins Haiku 5.5, rejects refusal/model changes before another request,
+bounds generations, joins original child/pipe handles, and correlates provider,
+native and public-SDK stored message IDs. It does not inspect private SDK
+transcripts. Run all four E41 modes and affected E42 hosts separately.
+
+## Overlapping passthrough queries
+
+```sh
+bun scripts/e2e-passthrough-mcp-overlap.mjs
+```
+
+Credential-free: the installed Claude executable runs through the Agent SDK
+with the options `buildQueryOptions` produces, against a loopback Anthropic API
+fixture, so no model is called. One passthrough tool set is built once and
+handed to two queries, as Meridian hands a conversation's cached tool set to
+each of its queries. The fixture holds the first query's model request open
+while the second query runs. Both queries must report the `oc` server
+connected, reach the model with identical tool definitions, and leave no
+`Failed to connect SDK MCP server` entry in the CLI's MCP logs: that entry is
+the signature of a turn that ran without the client's tools.
+
+**Verified 2026-10-05:** Linux, Claude Code 2.1.284, Agent SDK 0.2.141: passes
+with each query building its own MCP server. On main 74d0a499, which hands both
+queries one server instance, the second query reports `oc` failed, its model
+request carries no tools, and the CLI logs `SDK MCP server not found: oc`.
+
+The maintained harness additionally accepts `--source-root=/absolute/checkout`,
+`--evidence-dir=/absolute/owned/output`, `--shared-instance`, and
+`--case=overlap|cancel|pre-request-failure|init-timeout|uncooperative`.
+Baseline/shared-instance must fail catalog/connection assertions; failure and
+timeout controls intentionally exit nonzero while proving joined cleanup.
+Read the JSON outcome and cleanup separately. Missing MCP logs remain an explicit
+limitation rather than a verified zero. The current-main before/after receipts
+are in `docs/maintenance/evidence/1283-current-main-20261012/`.
+These credentialless tests do not replace affected-client/model/platform gates.
+
+## SDK process-gate native close barrier
+
+Run `bun scripts/e2e-sdk-process-join.mjs`, or bundle the same file with
+`bun build scripts/e2e-sdk-process-join.mjs --target=node --outfile=/tmp/sdk-join-proof.mjs`
+and run it with stock Node. Identical original-handle assertions fail unchanged
+source and pass the correction on Darwin/Linux arm64: ordinary exit, exited
+parent with explicitly held inherited pipes, and an armed TERM-resistant child.
+The resistant arm must close with SIGKILL; every original close and publication
+must join before owned fixture removal. Unknown cleanup retains state and fails.
+This exercises the production gate with actual controlled subprocesses, **not**
+SDK `query()`, Claude/model inference or the reported #1326 affected client.
+Windows uses a separate wrapper/cancellation contract; these POSIX fixtures
+explicitly skip it. See [durable proof, receipts, baseline reproduction and
+limits](docs/maintenance/evidence/sdk-process-close-join.md).
+
+## SDK wrapper process probe off the event loop (E84)
+
+**What it should prove:** a request that opens its SDK process gate captures
+the wrapper's process incarnation without holding every other request while
+the probe runs, and the probe waits up to 10 s instead of failing at 2 s.
+Whether that is enough at a load average near 40 has not been shown on this
+build.
+
+The SDK gate captures each request's wrapper process before the SDK command
+opens. On macOS and Windows that capture is a child process (`ps -o lstart=` or
+PowerShell). Run synchronously it held the event loop for every other streaming
+request, and under heavy load it outran its 2 s timeout, so the request failed
+before any Messages call with `cannot capture SDK writer process incarnation`.
+`createSdkProcessGate` now awaits `captureProcessIncarnationAsync`, which runs
+the same probe with `execFile` and a 10 s timeout and returns the same identity
+as the synchronous capture. Linux still reads `/proc` directly. A probe that
+ignores execFile's SIGTERM is force-killed at an outer deadline 2 s later, and
+the request fails with the same error instead of waiting on it indefinitely.
+Because the event loop runs during the probe, a wrapper that exits meanwhile
+could be reaped and its pid reused, so a capture that finishes after its
+wrapper exited is refused with the same error.
+
+**Unit coverage:** `process-incarnation.test.ts` drives the darwin `ps` and
+win32 PowerShell probes on any host, with `process.platform` and `execFile`
+stubbed: the probe is awaited while timers keep firing, `spawnSync` is never
+called, and success and failure answers parse as the synchronous capture does.
+It also checks that a probe ignoring its timeout is answered by the outer
+deadline and killed. `sdk-process-gate.test.ts` drives the gate's awaited
+darwin probe the same way, and refuses a capture that finished after its
+wrapper exited. On a Linux host the unstubbed "without `spawnSync`" checks
+pass either way, because Linux never spawns a probe.
+
+**Source evidence, not re-run against this build:** recorded on the
+contributor's fork on macOS with Claude CLI 2.1.284–2.1.294, through a parallel
+background-subagent gate that is not part of this change, on a scripted API
+with no model calls.
+
+- Before: 12 subagents at a load average near 40 on 10 cores, 12 runs. In 5,
+  one request failed before any Messages call with `cannot capture SDK writer
+  process incarnation`, the 2 s `ps` probe of a new SDK child timing out.
+- After: 4 subagents at a load average near 11: PASS, 28 of 28 requests
+  dispatched, no replay. Not repeated at a load near 40.
+
+**Owed for this build:**
+
+- macOS: Claude Code with parallel background subagents through the proxy, at
+  a moderate load and at a load average near 40.
+- macOS: a hung `ps` probe answered by the outer deadline.
+- Windows: any run of the PowerShell probe through the gate.
+
+A probe that outlasts 10 s still fails its request before any Messages call,
+and the client asks again.
+
+## Shared header separator hover (#1262)
+
+Run `E2E_HEADER_PORT=42231 bun scripts/e2e-build-header-fixture.ts` and use the
+collaborative browser. `/?separator=before` removes only the
+new atomic-inline separator declaration; `/` uses the corrected shared header.
+At desktop width, hover the branch and commit: their text must underline while
+the dot remains plain after the fix. Check metadata spans, long-branch ellipsis,
+compact links and reversible phone/desktop fitting. The fixture uses actual
+shared header CSS/HTML/JS with synthetic health data and no model calls.
+See [durable before/after and negative controls](docs/maintenance/evidence/1262-header-separator.md).
 
 Live tests against the real proxy + Claude Max SDK. These verify the full request cycle that unit tests (mocked SDK) cannot cover.
 
-**Prerequisites:** Claude Max subscription, `claude auth status` shows `loggedIn: true`, `opencode` installed.
+**Prerequisites:** Claude Max subscription, `claude auth status` shows `loggedIn: true`, `opencode` installed with the generation-matching Meridian OpenCode plugin. Successful auth readiness does not establish model access.
+
+## OpenClaw #769 credentialless client preparation
+
+Independently install the reported `openclaw@2026.6.11` into a disposable prefix
+using Node >=22.19.0, with `--ignore-scripts --omit=optional`. The qualified
+registry tarball SHA256 is
+`3b3165508391b82b38e62189979df589a45a2d8019a8ef7910fccc554649ce7b`.
+
+```sh
+E2E_OPENCLAW_BIN=<absolute-prefix>/node_modules/openclaw/openclaw.mjs \
+E2E_OUTPUT_DIR=<new-absolute-artifact-directory> \
+node scripts/e2e-openclaw-client-protocol.mjs
+```
+
+The bounded loopback SSE fixture validates the actual client version and config,
+then requires one declared file-read call, its matching result with a random
+owned receipt, and final client output. It isolates HOME, state, configuration,
+workspace and XDG directories, supplies only a local fixture key, and records
+original CLI exit/close/captured-pipe witnesses plus owned listener/socket/handler
+joins. Tool IDs are alphanumeric because this client normalizes punctuation.
+Failures retain their first cause and retire request admission before artifact
+writes. Existing output directories are rejected.
+
+This preparation uses an owned simulated provider. It does not validate Meridian,
+the Agent SDK, real Claude, Kubernetes, billing or the undisclosed classifier
+trigger. Actual affected-flow proof, all four E41 modes, package verification and
+final-head CI remain separate gates. See [current source review and qualifications](docs/maintenance/evidence/openclaw769-current-main-20261009.md).
+
+## OpenClaw #769 native plugin-message contract
+
+[`scripts/e2e-openclaw-native.mjs`](scripts/e2e-openclaw-native.mjs) runs the
+reported OpenClaw 2026.6.11 client against independently installed baseline or
+candidate Meridian and the same corrected scrub package. The qualified tuple
+is Linux arm64, Bun 1.3.11, Node 22.22.3, Agent SDK 0.2.141, native Claude Code
+2.1.284 and literal wire model `opus[1m]`, observed as `claude-opus-5-5[1m]`.
+The reporter's original SDK/native versions and architecture were not supplied.
+
+Set absolute `E2E_MERIDIAN_ENTRY`, `E2E_SDK_ENTRY`, `E2E_NATIVE_BIN`,
+`E2E_OPENCLAW_BIN`, `E2E_SCRUB_ENTRY`, and a fresh `E2E_OUTPUT_DIR`; set
+`E2E_EXPECT=baseline` or `candidate`. Run `bun scripts/e2e-openclaw-native.mjs
+--prepare-only` without credentials to qualify versions/imports. The live run
+omits that flag and requires `E2E_TOKEN_FILE` pointing to an owned private
+access-only file in a private directory, mounted read-only. Isolate the runtime
+in an owned container with a valid machine-id, private writable fixture paths
+and no shared user configuration. Never substitute the client-only preparation
+image's placeholder for the qualified native ELF executable.
+
+The real client reads a random owned receipt, then sends a benign transformed
+follow-up, an unchanged follow-up and a normal resume. Observe actual SDK inputs,
+original native children, terminal session IDs and supported public SDK history.
+The transformed input must be ignored on baseline and consumed on candidate;
+candidate replay preserves the actual read call/result, withholds SDK-prefix
+proof, restores that proof on unchanged replay and resumes subsequently.
+Raw client ancestry remains separate from the plugin edit.
+
+The first headerless tool-result turn has the existing E54 limitation: it can
+resume the checkpoint but does not publish its answering branch. Require the
+receipt and matching tool pair in the preallocated, terminal-verified answering
+session; retain the unchanged working mapping as a separate control. Subsequent
+ordinary user turns must publish the branch that actually answered. Do not add
+synthetic client session headers or choose an arbitrary listed session.
+
+Retire admission on the first failure and retain original process, pipe, public
+query, history-read, listener, socket and handler witnesses. Bun 1.3.11 can omit
+socket-wrapper close events after listener closure; explicitly destroy original
+owned handles and still require their close events. No classifier/billing
+resolution, Kubernetes certification, wider E41 acceptance or final-head CI is
+implied by this bounded contract probe.
+
+The same owned native fixture can run the adjacent E41 matrix by setting
+`E2E_EXPECT=candidate`, `E2E_E41_MODE=chain` or `parallel`, and an explicit
+`E2E_E41_STREAM=0` or `1`. Use a fresh artifact directory for each of the four
+combinations. These arms send owned OpenCode-shaped HTTP requests rather than
+launching a real client. They retain signed/redacted assistant blocks with E41's
+shared parser, perform three distinct owned file reads, and require exact
+chain/parallel batches, a fork of the previous working mapping at each result
+round, one successful real result per call, immutable parent history, a saved-fork
+follow-up, and at least 95% of the previous cached prefix on every continuation.
+They use the same real SDK/native model and original actor/HTTP custody gates.
 
 > **Droid tests (D1–D10)** additionally require `droid` installed (`droid --version` ≥ 0.89.0) and a Factory AI account for BYOK configuration. Tests D1–D10 cover internal mode (the default). Passthrough mode for Droid is opt-in via `MERIDIAN_PASSTHROUGH=1` and requires `droid` ≥ 0.109 — see "Droid passthrough mode" below.
+
+## OpenCode refusal and long-tool harness prerequisites
+
+`e2e-extra-usage-opencode.mjs` and the streaming-idle delivery's
+`e2e-tool-input-opencode.mjs` require both the matching Meridian client plugin
+and an independently installed OpenCode server scrub plugin. Set
+`E2E_PLUGIN_PATH` to the scrub's absolute built entrypoint and optionally
+`E2E_SCRUB_VERSION` to pin its package version. Missing/wrong/inactive plugins
+must stop before inference; retain loaded identity and successful onRequest
+invocations. The October 12 runs omitted the server scrub: their refusals cannot
+establish account exhaustion or correctly configured client acceptance.
+
+## Required Meridian OpenCode plugin preflight
+
+Every actual OpenCode live test against Claude must load the **Meridian OpenCode
+client plugin**, including tiny entitlement probes, login diagnostics and before/after controls.
+Carry this requirement into every delegated test brief. Raw HTTP or direct SDK
+probes can supply separate diagnostic evidence; they cannot establish the actual
+OpenCode flow. Manually supplying Meridian headers does not prove plugin use.
+
+1. Pin the affected OpenCode executable/version and Meridian source or installed
+   package. Use disposable client HOME, XDG state, config and project directories
+   so another installation or owner configuration cannot supply the plugin.
+2. Run the tested Meridian CLI's `setup --v1` or `setup --v2` in that isolated
+   client environment. For V2, pass `--opencode-bin <absolute-client-path>`;
+   setup rejects hosts outside that build's supported version list. Verify V1's
+   executable/version separately: `--v1` forces the generation without probing it.
+   An installed `dist/cli.js` selects `dist/meridian` for V1 or
+   `dist/meridian-v2` for V2. Source setup selects `plugin/meridian` or
+   `plugin/meridian-v2`. Use the matching arm's plugin in each comparison.
+3. Assert the effective config resolves exactly one Meridian entry to that
+   expected package, with V1's `plugin` or V2's canonical `plugins` field.
+   Stop on missing, duplicate, stale or wrong-generation entries. Separately
+   required scrub plugins may coexist. `E2E_PLUGIN_PATH` in several older
+   harnesses names the **scrub** plugin; setting it alone does not install or
+   prove the Meridian client plugin. Confirm the provider's `baseURL` targets
+   the selected Meridian proxy or recording relay at the flow's API prefix.
+4. Before inference, retain a sanitized plugin-load witness. For positive V2
+   catalog-discovery gates, require the client plugin to fetch Meridian's
+   `/v1/models`
+   and adopt the advertised model/window; a manual fetch or hardcoded client
+   window is insufficient. Declared discovery-failure controls must instead
+   retain their expected non-adoption or fail-closed outcome. During the bounded
+   actual-client request, retain
+   the proxy route and plugin-generated session/agent headers, plus the signed
+   `x-meridian-opencode-turn` header when required by the tested flow. Record
+   versions, resolved plugin path/package identity and these observations,
+   without credentials, attestation keys or raw customer transcripts.
+
+Before requesting a login refresh or attributing a refusal to credentials,
+verify those plugin and route facts. Preserve the exact observed HTTP status
+and sanitized provider diagnostic, and distinguish readiness from inference.
+An HTTP 400 mentioning `extra usage` is a refused attempt, not a valid model
+completion or proof of a particular credential failure. Stop that test arm
+when its required completion is missing and retain the open acceptance gate.
+
+Antigravity uses the documented [`setup --antigravity` provider integration](docs/antigravity.md)
+and its own actual-client witnesses. Claude's plugin header checks do not prove
+that separate provider path.
 
 ## Large session-store mutation and actual OpenCode continuation
 
@@ -39,8 +633,11 @@ Claude CLI, delaying only `auth status` by two seconds. Five concurrent warm
 `/health` probes must answer within one second while a single refresh remains
 in flight; `/v1/models` must also answer during that refresh. It asserts healthy
 actual login and that fresh probes do not start another subprocess. Disposable
-configuration/session/work directories and read-only credentials isolate state.
-No authentication payload is fabricated. On an unchanged pre-fix checkout,
+configuration/session/work directories isolate Meridian's own files. The
+read-only flag disables Meridian writers, but does not fence the official CLI's
+credential rotation. This legacy gate needs a separately admitted task-owned
+credential/OS boundary before another live run. The contributor cold-start
+prototype below has the same hold. No authentication payload is fabricated. On an unchanged pre-fix checkout,
 the same harness with `--expect-blocking` must exhibit the two-second stall.
 
 Verified macOS arm64 with Claude Code 2.1.284: baseline five probes 2258 ms
@@ -49,6 +646,79 @@ each; fixed probes 2–4 ms, one real refresh. Adjacent actual headless OpenCode
 See [durable evidence](docs/maintenance/evidence/1197-auth-refresh.md).
 This demonstrates a controlled auth-subprocess delay, not a reproduction of
 the contributor's entire overloaded Linux deployment or Windows behavior.
+
+## Auth-status cold start
+
+`scripts/e2e-auth-status-cold-start.mjs` is the retained contributor prototype,
+not an admitted live gate. Do not run it against a default owner credential
+store. Before execution, prepare and review a narrowly scoped task-owned
+supported credential configuration and a fixture that records native child
+exit/close/both-pipe joins, snapshot preservation and owned cleanup. The
+prototype alone does not establish those facts; Meridian's readonly flag also
+does not fence native credential rotation. No generic controller or capture
+platform is supplied by this production port.
+
+Its intended assertion covers a freshly started proxy whose
+first `claude auth status` is slower than any caller waits: the gate forwards
+to the installed Claude CLI, delaying only `auth status` by eight seconds. The
+first `/health` must answer `degraded` before the delay ends, the delayed check
+must run to completion, and the next `/health` must answer healthy from it, with
+one auth subprocess in total. These are the prototype's intended assertions;
+the independently verified native gate below now covers source/package cold,
+stale and owner controls within its recorded Mac scope.
+On an unchanged pre-fix checkout, `--expect-killed` must show the check killed
+before it answered and the proxy still degraded.
+
+Contributor-reported Linux x64 with Claude Code 2.1.284: baseline first probe degraded at
+5159 ms, check killed, second probe still degraded; fixed first probe degraded
+at 5127 ms, check answered at 8.7 s, second probe healthy in 85 ms, one real
+auth subprocess.
+
+These are not independently repeated artifacts. The source PR body names CLI
+2.1.289 for its Linux delay run, while its submitted E2E note names 2.1.284;
+the discrepancy remains open. The reported macOS arm64 memory-pressure runs
+use 2.1.284. A controlled native delay is not a reproduction of host paging.
+This auth-only flow needs no model generation and makes no client/catalog or
+whole-OS custody claim. Existing frozen auth398 evidence retains its narrower
+static/copied scope and unimplemented native boundary holds.
+
+### Independently verified native auth gate
+
+[scripts/e2e-auth-status-native.mjs](scripts/e2e-auth-status-native.mjs) is the
+escrowed actual-native gate for #1285. It selects the independently verified
+Darwin arm64 Claude CLI 2.1.284 by hash, uses Bun 1.3.11/SDK 0.2.141, pauses only
+the exact auth child for eight seconds and records process/pipe joins. The real
+health/list routes exercise parsed auth status; no SDK generation is allowed.
+
+Use a new private task directory and supported access-only input; the token stays
+in a private file, not the command line. The [durable command and result record](docs/maintenance/evidence/1285-auth-status.md)
+contains both same-assertion baseline REDs, eight source PASS controls and seven
+independently installed package PASS controls. These include both cache slots,
+real 61-second expiry, sibling/last-owner closure and absent-token diagnostics;
+the independent direct-user case is source-only. Temporary input was removed
+only after the current observed roles joined. The original prototype, first
+harness failures and non-reproduced HTTP-close timeout remain explicitly qualified.
+This proves controlled Mac auth delay, not memory paging, Linux/Windows, owner
+store enrichment, provider entitlement, coding-client/model behavior or whole-OS
+custody. Refresh actual CI/source status before merging.
+
+## Explicit logout auth status
+
+The `logged-out` case in `scripts/e2e-auth-status-native.mjs` needs no token.
+Use the native gate command above with `--case=logged-out`, omit the input/token
+arguments, and run both `--context=default` and `--context=profile` in new task
+directories. After the actual CLI exits 1 with JSON `loggedIn: false`, `/health`
+must be unhealthy/503 and `/profiles/list` must report false with live provenance
+and no successful-login timestamp. Pending checks still read degraded/never.
+The gate retains process exit, close and both captured-pipe joins and requires
+zero SDK generations. Its unchanged assertion fails on pre-#1323 main.
+
+This supersedes only the historical #1285 absent-token expectation that a
+complete negative answer remained unknown. See the [logout proof and adversarial
+review](docs/maintenance/evidence/1323-auth-logout.md). Cache-transition tests
+also retain explicit logout through a later unavailable probe; killed, signalled,
+truncated and other-exit answers must preserve the preceding observation.
+This auth-only behavior has no implicated inference model or coding-client turn.
 
 ## Local build provenance
 
@@ -76,6 +746,152 @@ retry tests reproduced four idle/busy/extra-usage timing failures. This is not
 a green full-suite claim. Deployment and browser verification on meridian-dev
 remain gated on its owner's source-versus-bundled runtime decision.
 
+### Source identity when fingerprinting fails (#1330)
+
+```sh
+node scripts/e2e-source-build-identity.mjs
+# Same final assertions fail on unchanged main:
+E2E_BUILD_SOURCE_REF=6e510dbcb7713997e0299a7f954ee73bb45ceae7 \
+  node scripts/e2e-source-build-identity.mjs
+```
+
+This credentialless gate archives the selected committed source into an owned
+fixture repository, adds a 65 MiB sparse untracked file, dynamically imports the
+actual TypeScript server with Bun, and reads real loopback `/health` and
+`/build-status`. It uses an isolated HOME/config/session tree and empty named
+Claude profile; no owner credentials or model requests. Assert actual fixture
+startup SHA, branch and dirty facts, no hash/counter certification, unknown disk
+comparison, and immutability after an input edit and HEAD move. It never edits
+or rebuilds the input checkout. Requires installed dependencies, Bun, Node, Git,
+tar and the installed native Claude executable.
+
+**Verified 2026-10-11:** Darwin arm64, Bun 1.3.14, Node driver 24.20.0, Agent SDK
+0.2.141 and native Claude Code 2.1.284. Same SHA assertion fails unchanged main
+and passes corrected source; both listener/backend cleanup and direct worker
+joins are recorded. This is a deterministic fingerprint file-cap failure, **not
+an actual loaded-Linux-host timeout reproduction**. Stock Node controls also
+cover the aggregate Git budget, TERM resistance, detached/stale launcher facts
+and failed status. [Source mappings, sanitized proof and limits](docs/maintenance/evidence/1330-source-build-identity.md).
+
+## Startup warning under Bun (E87)
+
+**What it proves:** a proxy started under Bun says at startup that it cannot
+stop a request whose client goes away before the first byte of the response,
+and how to run it so it can. A proxy under Node says nothing.
+
+Under Bun, the `node:http` server that @hono/node-server serves with is never
+told of a client that goes away before the response's first byte: neither the
+socket nor the response emits `close` or turns `destroyed`, a 0-byte socket
+write succeeds, and headers flushed early only surface the loss at the next
+write. The request's abort signal never fires, so a request cancelled while the
+model is still thinking (Esc in Claude Code, an orchestrator stopping subagents
+still starting) runs on to the end of its turn, on the account's allowance.
+Under Node it stops. Serving with `Bun.serve` instead would change the `server`
+that `startProxyServer` hands to its callers, so this change only warns:
+`runtimeCancelWarning.ts` prints one `console.warn` line after the startup
+banner when `process.versions.bun` is set. The line names the running Bun, the
+Bun releases the behaviour was checked on (1.2.20, 1.3.11, 1.3.14), and the way
+out for both installs: `npm run build && npm run start` from a source checkout,
+or `meridian` started with Node (not `bunx --bun`) from an npm install. It
+prints on any Bun, including the documented `npm run proxy:direct` dev start,
+and never when the proxy is started silently. The supervisor already runs the
+build under Node and uses the source under Bun only when there is no build.
+
+**Unit coverage:** `runtime-cancel-warning.test.ts` (the warning names the
+running Bun, the probed releases, the cost and both remedies; it is absent
+under Node).
+
+**Offline checks (this build, Linux x64, no credentials, no requests):**
+
+- Startup with an empty `HOME` and `CLAUDE_CONFIG_DIR` on loopback, stopped
+  with SIGINT after 25 s: `bun run ./bin/cli.ts` under Bun 1.3.14 prints the
+  warning right after the `Build:` line; `node dist/cli.js` (what the
+  `meridian` bin runs) under Node 22.13.0 prints none.
+- A bare `node:http` server with a raw TCP client that sends a request and
+  drops the socket after 300 ms without a response: under Bun 1.2.20, 1.3.11
+  and 1.3.14 no `req`, `res` or socket `close` fires within 2 s; under Node
+  22.13.0 all three fire at about 310 ms. This checks the premise at the
+  `node:http` level only, not through the proxy.
+
+**Source evidence (not re-run against this build):** the contributor probed
+the missed disconnect through the proxy on 2026-10-06 on macOS with Bun 1.3.14
+and Claude CLI 2.1.284–2.1.294, through a client-cancel gate that is not part
+of this change: under Bun no routing mode stopped the SDK child when the client
+went before the first byte, while the built proxy under Node with manual
+routing closed the SDK child's API request about 1.5 s after the client went.
+
+**Not covered:** the underlying cancellation under Bun is not fixed; the
+warning only reports it. Live evidence owed: a run through the proxy with a
+real client cancel on the current Bun (and any Bun 1.4.x in use, where the
+claim is unchecked), on Linux and on Windows. No model calls were made here.
+
+## Transcript retention
+
+```sh
+MERIDIAN_TRANSCRIPT_RETENTION_DAYS=30 bun scripts/e2e-transcript-retention.mjs
+bun scripts/e2e-transcript-retention.mjs
+```
+
+Needs no credentials, network or running proxy. The harness drives the
+installed Claude Code CLI through the Agent SDK with the options
+`buildQueryOptions` produces, against a disposable config directory holding one
+transcript last touched 40 days ago and one fresh one. The child never receives
+a message, so nothing reaches the model; it idles while Claude Code's
+background housekeeping runs. The opted-in run asserts the cleanup deletes the
+old transcript, keeps the fresh one and loads no settings file, then that
+resuming the deleted session is refused in a way `classifyResumeRefusal` reads
+as `unresumable`, the cue for Meridian's fresh-session replay. The second run
+uses the default (retention off): the child receives no `cleanupPeriodDays`,
+exactly the settings Meridian sent before this setting existed, and nothing is
+deleted.
+
+**Verified 2026-10-03** (contributor, before retention became opt-in): Linux,
+Claude Code 2.1.284, Agent SDK 0.2.141: with 30 days the old transcript was
+deleted, the fresh one kept, and the resume classified `unresumable`; with
+retention off both transcripts were kept.
+
+**Verified 2026-10-27** (maintainer, opt-in default, real transcripts): macOS
+arm64, Meridian `371e9362e` launching Claude Code 2.1.311 (Agent SDK 0.2.141),
+`claude-haiku-4-5`, a disposable profile directory with an access-only token.
+Real transcripts written by real requests, two aged to 3 days. With
+`MERIDIAN_TRANSCRIPT_RETENTION_DAYS=1` the CLI received `--settings
+{…"cleanupPeriodDays":1}` and empty `--setting-sources`; the aged pair was
+deleted and every fresh transcript kept. With retention unset the argv had no
+`cleanupPeriodDays` and nothing was deleted. Cross-origin, `text/plain` and
+`Origin: null` writes to `/settings/api/transcripts` returned 403 and saved
+nothing. Found: an off request stamps `.last-cleanup`, so the first opted-in
+cleanup can wait up to a day (documented in configuration.md); a child that
+lives under about 5 s never cleans up.
+
+### Idle transcript sweep
+
+```sh
+bun scripts/e2e-transcript-sweep.mjs
+```
+
+Needs no credentials, network or model. It starts a real Meridian server
+(`startProxyServer`) in disposable directories with retention at 30 days, a
+3-second sweep interval and two profiles signed in with synthetic logins, and
+lets the idle sweep run the installed Claude Code CLI. Profile `idle` holds 200
+transcripts 40 days old, one 40-day-old transcript the session store maps (with
+a sidecar file) and a fresh one. Profile `stuck` gets a stand-in CLI that
+ignores SIGTERM and leaves a grandchild holding its output pipe for 20 s;
+`close()` runs while it lives. Asserts: the real CLI's cleanup ran, deleted
+the 200 and kept the mapped and the fresh transcripts, left the login file
+byte-identical, and had exited before the sweep moved on; `close()` did not
+succeed while the stuck process lived (past the shutdown deadline it rejects
+with ownership retained); the SDK permit stayed held until that process was
+joined.
+
+**Verified 2026-11-15** (Linux, Claude Code 2.1.322, Bun 1.4.4, at load ~100):
+PASS. The real CLI cleaned in one process; 2 transcripts left; the mapped
+transcript's mtime refreshed; `close()` rejected at 2 s with ownership
+retained; process gone and permit freed together at 19 s. The same harness
+against the earlier idle sweep proposed with #1261: the mapped transcript and
+its sidecar were deleted, the CLI was still alive when the sweep moved on,
+`close()` resolved at 0 s with the stuck process alive, and the permit was free
+at 0 s while the process lived until 19 s.
+
 ## Antigravity subscription CLI backend
 
 ```sh
@@ -87,6 +903,19 @@ Requires an account-authenticated official `agy` CLI, Node 22+, and Pi. This
 opt-in gate consumes account quota. `E2E_AGY_MODEL` selects an actual account
 model slug; `MERIDIAN_AGY_PATH` and `E2E_PI_BIN` select installed binaries.
 It never uses a Gemini API key or the Python SDK.
+
+For an owned official CLI pin, set `AGY_CLI_DISABLE_AUTO_UPDATE=true` and verify
+its executable hash and version before/after the flow. The CLI can otherwise
+replace itself after an initial version check. Run
+`node scripts/e2e-antigravity-account-settings.mjs /owned/official-agy-1.5.13 /owned/empty-project /owned/settings-proof.json`
+to capture only whitelisted effective setting types/flags with per-command
+binary identity checks. The tested 1.5.5 and 1.5.13 accounts print effective settings as a
+TSV block (`response`) with a `useG1Credits\tfalse` row; missing or malformed
+credits are not verified disabled. (agy 1.2.7 printed a typed
+`command.data.config` object instead.)
+The live runner uses an owned fixture service key, or the explicitly supplied
+key for `E2E_MERIDIAN_URL`. See the
+[sanitized settings proof](docs/maintenance/evidence/1073-subscription-settings.md).
 
 The built Node server runs on an ephemeral loopback port with the
 Antigravity tool bridge explicitly enabled. The gate checks live text, a random
@@ -112,6 +941,26 @@ owned subprocesses. The CLI's own account conversation/project records persist.
 HTTP requests for the read/write loop, copied the random client-only file
 exactly, and returned its value. The CLI version was unchanged across the run;
 server and subprocess shutdown completed successfully.
+
+**Verified 2026-11-12 (agy 1.5.5 gate move):** Linux x64, Node 24.17.0, official
+`agy` 1.5.5, `gemini-3.8-flash-low`, Pi 1.5.2. All four live checks passed
+(live text, HTTP client tool receipt, completed history replay, actual Pi
+streaming read/write rounds with exact file copy). The CLI version was
+unchanged across the run. The same session verified the ported 1.5.5
+subscription-configuration probe (TSV `response` envelope) through
+`e2e-antigravity-account-settings.mjs` (`TSV_EFFECTIVE_SETTINGS_OBSERVED`,
+binary hash stable before/after).
+
+**Verified 2026-11-22 (agy 1.5.13 gate move):** Linux x64 (WSL2), Node 22.15.1,
+official `agy` 1.5.13, `gemini-3.8-flash-low`, Pi 1.3.0. Unchanged main refused
+the CLI before any model process (`Unsupported agy version 1.5.13`); the
+candidate passed all four live checks, with Pi making three HTTP requests for
+the read/write loop. The CLI version was unchanged across the run. The 1.5.13
+`/config` envelope keeps the 1.5.5 TSV `response` shape (more rows, same
+`customModelsConfig`, `modelProvider`, `gcp` and `useG1Credits` keys);
+`e2e-antigravity-account-settings.mjs` returned
+`TSV_EFFECTIVE_SETTINGS_OBSERVED` with `useG1Credits` `false` and no model
+commands.
 
 The extended native gate runs the actual macOS app with disposable app data and
 an app-managed combined service:
@@ -214,6 +1063,17 @@ for the OpenCode effort probe.
 | `meridian-agy-opencode-qyKT50` | All 9 checks passed over 18 HTTP requests: coding, errors, exact bytes, streaming, saved continuation/fork, glob/grep/task and native high effort. |
 | `meridian-agy-opencode-session-kolHLi` | Actual OpenCode server passed undo/continuation, saved compaction/recall, and cancellation/next-prompt recovery. |
 
+**Verified 2026-11-12 (agy 1.5.5 gate move):** Linux x64, Node 24.17.0, agy
+1.5.5, Pi 1.5.2, `gemini-3.8-flash-low`. `E2E_CLIENT=pi` passed all 11 checks
+over 21 HTTP requests (coding loop, tool-error recovery, exact edits, Unicode
+paths/output, streaming, saved continuation/fork, ls/find/grep, steering,
+compaction, abort/recovery). The OpenCode variants were not re-run on Linux and
+keep their macOS agy 1.2.7 evidence until re-verified.
+
+**Verified 2026-11-22 (agy 1.5.13 gate move):** Linux x64 (WSL2), Node 22.15.1,
+agy 1.5.13, Pi 1.3.0, `gemini-3.8-flash-low`. `E2E_CLIENT=pi` passed all 11
+checks over 21 HTTP requests. The OpenCode variants were again not re-run.
+
 Pi steering must advance exactly one completed agy process and leave no pending
 process; the obsolete write must not exist. Regression tests separately cover
 steering in the same tool-result message and in a following user message, and
@@ -312,6 +1172,28 @@ caps, numeric reasoning budgets, sampling controls, arbitrary extensions, native
 agy persistent resume, Linux and Windows are not established by these gates.
 
 ### Antigravity tool-result recovery and main integration
+
+The active-history regression has a separate, opt-in gate:
+
+```sh
+AGY_CLI_DISABLE_AUTO_UPDATE=true E2E_ALLOW_LIVE_MODEL=1 \
+E2E_MERIDIAN_ROOT="$PWD" E2E_PI_BIN=/absolute/path/to/pi/dist/bundle/cli.js \
+E2E_NODE_BIN=/absolute/path/to/node MERIDIAN_AGY_PATH=/absolute/path/to/antigravity \
+bun scripts/e2e-antigravity-active-history.mjs
+```
+
+Use Bun 1.4.3, Pi 1.1.0 and the official agy 1.2.7 Darwin arm64 binary.
+This gate is frozen to agy 1.2.7 (version and binary-hash asserts); like the
+idle-conversation gate it needs a macOS 1.5.13 refresh before it can run
+against a current build, which pins 1.5.13.
+The gate requires the default subscription with paid credits/custom providers disabled,
+imports the retained public long-history fixture, and requires one exact write
+and a correlated read after joined backend replacement. The newest request,
+completed call/result and historical identities must survive translation within
+the unchanged 190,000-byte ceiling. It preserves bounded process/pipe and
+artifact-drain receipts. A failed attempt is retained and is not retried.
+This proves this active-history client path; it does not qualify the separate
+recap/replay-notice proposals or an unspecified reporter client/platform.
 
 ```sh
 npm run build
@@ -624,6 +1506,27 @@ This verifies actual SDK refusal handling and live recovery, not two separate
 paid accounts. Run the full priority-routing suite and all four E41 modes to
 retain the barrier against failover after real content, tools or structured output.
 
+### Late idle deadlines after a proxy freeze (#1222)
+
+Run `scripts/e2e-late-idle-sockets.mjs` with Bun and Node (Node 22 requires
+`--experimental-strip-types`). Its separate writer continues while the guarded
+consumer freezes; active, silent, ping-only and on-time controls are asserted.
+Set `E2E_IDLE_GUARD_MODULE` to an unchanged baseline guard and pass
+`--expect-baseline` to reproduce rejection of queued progress.
+
+After build, run `scripts/e2e-late-idle-client.mjs` with
+`E2E_PROFILE_CLAUDE_DIR` naming an owned native credential directory,
+`E2E_PLUGIN_PATH` naming independently installed scrub, and
+`E2E_OPENCODE_BIN` selecting actual OpenCode. It uses Opus 5.5 by default and
+freezes only the proxy during a sustained actual SDK answer after tool-result
+resume. The native Claude subprocess remains running. The fixed flow must
+observe a production late-deadline resumed verdict, zero stalls, tool receipt,
+continuation, served-model confirmation and consistent credential affinity.
+Use `E2E_PROXY_MODULE` for a built unchanged baseline with `--expect-baseline`;
+it must record an actual late false stall. Run on the implicated Linux runtime
+and include all four E41 modes. Retain sanitized assertions rather than raw
+client transcripts or OAuth values. See the [evidence record](docs/maintenance/evidence/1222-late-idle-deadline.md).
+
 ### Consecutive idle stalls (#868)
 
 ```bash
@@ -653,6 +1556,31 @@ the streak. Pure tests cover expiry without waiting, and HTTP integration tests
 cover both response modes, changed models, recovery and unrelated sessions.
 Run all four live E41 modes alongside this gate to check ordinary tool-result
 continuation and cache reuse.
+
+### Long tool inputs and the idle guard
+
+```bash
+E2E_PROFILE_CLAUDE_DIR=/absolute/owned/claude-config bun scripts/e2e-tool-input-streaming.mjs
+```
+
+The harness drives the bundled Claude Code through the Agent SDK with the
+options `buildQueryOptions` produces for a streaming passthrough turn with one
+client `write` tool, and asks Opus 5.5 for a 600-line file (`E2E_MODEL`,
+`E2E_LINES`). Two arms run concurrently: as built, and the same options without
+`CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING`. It prints the longest gap
+between non-ping stream events inside the write's `tool_use` block for each
+arm, with the SDK, CLI and served-model versions. Both arms must end at the
+tool call with at least 20,000 characters of input, and the as-built arm must
+have no gap over 15 s (`E2E_MAX_GAP_MS`). On an unchanged checkout both arms
+send the same request; `--expect-baseline` asserts a silence of at least 60 s
+there instead. The gap without the variable is reported, not asserted: whether
+the API streams without it is Anthropic's setting and can change.
+
+This is direct SDK evidence for the request Meridian builds, not the actual
+OpenCode flow. For that, run the plugin preflight above and a turn whose
+`write` generates for longer than `MERIDIAN_UPSTREAM_IDLE_MS`. Each arm leaves
+one SDK transcript in the owned configuration directory, as any session does.
+Raw model output is never printed.
 
 ### Capped passthrough turns (#926)
 
@@ -704,6 +1632,54 @@ without resuming another anonymous SDK session. Both commands use real CLI/SDK
 dispatch with a fixture upstream, not a claim that the real Claude model chose
 a bare name. Keep the affected-model Pi live gate alongside them when accepting
 passthrough changes.
+
+`--undeclared=<name>` makes the fixture emit a name the client never declared
+(#1364), on an OpenCode-keyed request. The CLI rejects it the same way; the
+client must receive that exact name as a `tool_use` handoff, and its error
+result must reach a fresh SDK session on the follow-up:
+
+```bash
+bun scripts/e2e-capped-turns.mjs --case=client-refusal --stream --undeclared=bash_placeholder
+bun scripts/e2e-capped-turns.mjs --case=client-refusal --stream --undeclared=mcp:oc__bash
+bun scripts/e2e-capped-turns.mjs --case=client-refusal --stream --undeclared=bash_placeholder --deferred
+```
+
+On unchanged `431ec201` all three end in an SSE `Reached maximum number of
+turns` error. A built-in name such as `Bash` still does: Claude Code 2.1.296
+appends an explanation to that refusal, which is not recognized as a rejection.
+
+The unparseable-arguments control covers a Pi failure seen with fine-grained
+tool streaming on: an edit call ended in `Reached maximum number of turns (1)`.
+The fixture streams a registered-name call whose arguments hold a raw TAB
+inside a JSON string. The real CLI rejects it before PreToolUse with
+`InputValidationError: … could not be parsed as JSON`. Meridian must deliver
+the complete call as strict JSON with `stop_reason: tool_use`. It must evict
+the rejected SDK session and replay the client's result into a fresh one:
+
+```bash
+bun scripts/e2e-capped-turns.mjs --case=unparsed-input --stream
+bun scripts/e2e-capped-turns.mjs --case=unparsed-input --stream --headerless
+bun scripts/e2e-capped-turns.mjs --case=unparsed-input --stream --deferred
+```
+
+The actual-client control runs real Pi against the same kind of fixture. Pi
+must apply the rejected edit to a TAB-indented file and finish the follow-up
+turn. `--expect-baseline` asserts the unfixed failure: no edit, and Pi exits
+on `Reached maximum number of turns (1)`:
+
+```bash
+bun scripts/e2e-pi-unparsed-tool-input.mjs
+bun scripts/e2e-pi-unparsed-tool-input.mjs --expect-baseline   # without the fix
+```
+
+**Verified 2026-10-12:** macOS arm64, Bun 1.3.14, Agent SDK 0.2.141, Claude
+Code 2.1.296, Pi 1.1.0. With the fix, all four commands pass. Without it
+(base b68710f), the three capped-turn commands end in an SSE `api_error`
+frame (`(4)` with `--deferred`), and only `--expect-baseline` passes. The 17
+other capped-turn and client-refusal commands above still pass. In three live
+Pi runs with Claude Opus 5.5, the model did not emit a raw TAB. The fixture is
+the only reproduction.
+
 
 For the affected model and Pi adapter on Linux, also run the live
 multi-turn control (real Claude Team account, not the fixture upstream):
@@ -970,7 +1946,7 @@ curl -s -X PUT -H 'Content-Type: application/json' -d '{"checkForUpdates":false}
 | E39 | [OpenCode internal-agent session key (#845)](#e39-opencode-internal-agent-session-key-845) | **Manual**, real OpenCode: its `title` agent runs under the USER'S session id, so the user's first turn used to queue behind it and then get HTTP 400 `session_turn_conflict`. Asserts the first turn succeeds, waits ~0ms on the session lease, and every later request is `lineage=continuation`. **Run after any OpenCode upgrade and before releases touching session keys or the turn coordinator** | 2026-08-19 |
 | E40 | [Passthrough digest-turn cap](#e40-passthrough-digest-turn-cap) | **Automated**: `bun scripts/e2e-digest-turn-cap.mjs` — real SDK. Asserts the capped tool turn generates no digest text, costs materially less than uncapped on an identical prompt, still RESUMES at its captured checkpoint, leaves text-only turns returning `success`, and does not truncate parallel tool calls. **Run before any release touching the passthrough tool loop, `maxTurns`, or the early-stop checkpoint** | 2026-08-20 |
 | E41 | [Passthrough multi-turn: one call, one answer](#e41-passthrough-multi-turn-one-call-one-answer) | **Automated**: `bun scripts/e2e-passthrough-turns.mjs [--stream]` — real proxy + SDK + Claude Max. Chain and `PROBE_PARALLEL=1` modes assert exact tool-call batching, a distinct durable fork per result round, one real answer per delivered call in the active transcript, and full prompt-cache continuity. **Run all four chain/parallel × stream/non-stream combinations before releases touching passthrough resume or the deny hook** | 2026-08-26 |
-| E42 | [OpenCode V2 compatibility](#e42-opencode-v2-compatibility) | **Automated**, exact betas `18314`, `18866`, `19271` and release `2.0.16`. Run the beta package gate with each pinned beta; run `e2e-opencode-v2-stable-live.mjs` with the released binary. The stable gate covers setup, real model requests, title/generate isolation, signed primary turns, resumed session, model-discovery effort variant, tool result, fork isolation, and compaction. Test source and packed npm artifacts. **Run after any V2 plugin/API change; another host version is not a pass** | 2026-09-24 |
+| E42 | [OpenCode V2 compatibility](#e42-opencode-v2-compatibility) | **Automated**, exact betas `18314`, `18866`, `19271` and releases `2.0.16`, `2.0.21`, `2.0.31`; Desktop `2.2.0` qualified on Darwin arm64 with Opus 5.5 through an explicit profile-pin boundary. Run the beta package gate with each pinned beta; run `e2e-opencode-v2-stable-live.mjs` with the released binary. The stable gate covers setup, real model requests, title/generate isolation, signed primary turns, resumed session, model-discovery effort variant, tool result, fork isolation, and compaction. Test source and packed npm artifacts. **Run after any V2 plugin/API change; another host version is not a pass** | 2026-10-28 |
 | E43 | [Passthrough tools in a namespaced client](#e43-passthrough-tools-in-a-namespaced-client) | **Automated**: `bun scripts/e2e-passthrough-namespaced-tools.mjs [--stream]` — real proxy + SDK. A client tool declared `mcp__oc__read` collides with the namespace Meridian nests client tools under; asserts the call is still dispatched and captured, delivered under the name the client declared, and answered from the client's real result, with an ordinary and a foreign-namespace control alongside. **Run before any release touching passthrough tool registration, the deny hook, or tool-name delivery** | 2026-09-08 |
 | E44 | [Tier refusal failover](#e44-tier-refusal-failover) | **Automated**: `bun scripts/e2e-tier-refusal-failover.mjs [--stream]` — local refusal fixture, **real Claude Max fallback**. Asserts the credits-era per-tier banner is recorded 429 on the refusing profile and that a healthy profile actually answers. Catches what unit tests cannot: the shape that arrives carries the upstream status. **Run before releases touching error classification or priority failover** | 2026-09-08 |
 | E45 | [Codex auto-defer](#e45-codex-auto-defer) | **Automated**: `bun scripts/e2e-codex-auto-defer.mjs` — real proxy + SDK, 40 Codex-shaped tools. Asserts a Codex request reports no deferral and that `exec_command` is loaded rather than found via ToolSearch. The codex transform inherited OpenCode's core tool names, which match nothing Codex sends, so every tool was deferred. **Run before releases touching the codex transform, auto-defer, or `computePassthroughMaxTurns`** | 2026-09-08 |
@@ -989,7 +1965,7 @@ curl -s -X PUT -H 'Content-Type: application/json' -d '{"checkForUpdates":false}
 | E58 | [Headerless OpenAI tool-loop identity](#e58-headerless-openai-tool-loop-identity) | **Automated**: `bun scripts/e2e-tool-loop-identity.mjs` — real proxy + SDK, A/B. Drives a headerless OpenAI `/v1/chat/completions` tool loop with the client's own stable first tool-call id, and a no-tool control. Asserts the derived `tool-loop:<hash>` resumes and every turn from the second reads ≥90% of the previous prompt from cache with only the new-turn delta written, that no round takes the headerless-tool-result bypass, and that the packed control reads nothing and rewrites everything; also observes the `synthesized-session-key` checkpoint rescue. **Run before releases touching OpenAI session identity, the derived tool-loop key, the passthrough early-stop checkpoint, or the headerless-tool-result bypass** | 2026-09-22 |
 | E59 | [Node socket activation and idle exit](#e59-node-socket-activation-and-idle-exit) | **Automated, Node on macOS or Linux**: `python3 scripts/e2e-socket-activation.py`; add `--live` for a real Claude Max model turn. Passes a listening fd 3 with matching `LISTEN_PID`, verifies health, resets the idle window with a short model-route request, shows health polls do not reset it, then verifies clean exit and reactivation on the same listener. **Run before releases touching socket activation, CLI port preflight, or idle shutdown** | 2026-09-23 |
 | E60 | [Fresh replay tool names](#e60-fresh-replay-tool-names) | **Automated, real SDK and model**: `bun scripts/e2e-replay-tool-names.mjs [--stream]`. Replays twelve completed Pi client `bash` calls on a fresh request, requires the SDK prompt to name the registered `mcp__oc__bash` tool each time, and requires a real new tool call delivered to the client as `bash`. **Run both modes before releases touching fresh replay, passthrough tool aliases, or tool registration** | 2026-09-23 |
-| E61 | [SDK nonstreaming fallback delivery](#e61-sdk-nonstreaming-fallback-delivery) | **Automated, real SDK/CLI with a local API fixture**: `bun scripts/e2e-unstreamed-fallback.mjs`. An upstream stream refusal makes Claude Code retry without streaming; the proxy must deliver one complete SSE envelope for text and for a captured client tool call. A normal streamed response is the control. **Run before releases touching streaming close, SDK retry behavior, or passthrough tool delivery** | 2026-09-23 |
+| E61 | [SDK nonstreaming fallback delivery](#e61-sdk-nonstreaming-fallback-delivery) | **Automated, real SDK/CLI with a local API fixture**: `bun scripts/e2e-unstreamed-fallback.mjs`. An upstream stream refusal makes Claude Code retry without streaming; the proxy must deliver one complete SSE envelope for text and for a captured client tool call, including when the CLI stops at the one-turn cap. A normal streamed response is the control. **Run before releases touching streaming close, SDK retry behavior, or passthrough tool delivery** | 2026-10-06 |
 | E62 | [Legacy single-step tool handoff](#e62-legacy-single-step-tool-handoff) | **Automated, real SDK/CLI with a local API fixture**: `bun scripts/e2e-single-step-abort.mjs --case=repeat`, then `--case=single`. With early stop disabled, require complete client tool blocks, a single terminal `tool_use` envelope, and no error. The normal-completion self-abort regression is separately pinned by the HTTP test because the live fixture does not force that timing. **Run before releases touching single-step abort or captured-tool recovery** | 2026-09-23 |
 | E63 | [CLI-rejected client tool handoff](#e63-cli-rejected-client-tool-handoff) | **Automated in Linux CI, real SDK/CLI with a local API fixture**: `bun scripts/e2e-rejected-tool-handoff.mjs --case=rejected`, then `--case=registered`. The model emits bare `read` although the CLI registered `mcp__oc__read`; the client must receive one complete `read` tool handoff and no error. The namespaced call is a normal-dispatch control. **Run before releases touching uncaptured tool recovery or passthrough tool aliases** | 2026-09-23 |
 | E64 | [Client compaction summary replay](#e64-client-compaction-summary-replay) | **Automated in Linux CI, real SDK/CLI with a local API fixture**: `bun scripts/e2e-compaction-summary.mjs`, then `--legacy`. A shortened head must send its summary to the model in a fresh session without the removed head; the opt-in control keeps the old resume. **Run before releases touching lineage, compaction, or SDK session replay** | 2026-09-23 |
@@ -997,6 +1973,13 @@ curl -s -X PUT -H 'Content-Type: application/json' -d '{"checkForUpdates":false}
 | E66 | [Interrupted turn after a settled checkpoint](#e66-interrupted-turn-after-a-settled-checkpoint) | **Automated, real proxy + SDK + Claude Max**: `bun scripts/e2e-checkpoint-interrupted-turn.mjs`. An OpenCode-keyed tool round whose complete result is followed by a partial assistant turn (what a dropped stream leaves) must resume the stored session; a result for an unknown call is the negative control and must still take the fresh replay. **Run before releases touching the passthrough early-stop checkpoint or checkpoint replay** | 2026-09-26 |
 | E67 | [OpenCode V2 interrupted tool turn](#e67-opencode-v2-interrupted-tool-turn) | **Actual OpenCode 2.0.16 client and Meridian V2 plugin, real SDK/model**: `E2E_OPENCODE_BIN=/path/to/opencode E2E_PLUGIN_PATH=/path/to/opencode-scrub/dist/index.js bun scripts/e2e-opencode-checkpoint-fault.mjs`. Inject one partial SSE failure after the real client tool call; require the client's exact retry shape and SDK resume, plus a same-session recovery. **Run before releases touching keyed checkpoint recovery** | 2026-09-26 |
 | E68 | [OpenCode V2 user-invoked skill](#e68-opencode-v2-user-invoked-skill) | **Actual OpenCode V2 server, real SDK/model**: `E2E_OPENCODE_BIN=/path/to/opencode E2E_PLUGIN_PATH=/path/to/opencode-scrub/dist/index.js bun scripts/e2e-opencode-skill-content.mjs`. A skill invoked with no typed text must reach the SDK prompt inside `<skill_content>` and drive the reply. **Run before releases touching user-text sanitization** | 2026-09-27 |
+| E71 | [Claude Code auto-mode classifier isolation](#e71-claude-code-auto-mode-classifier-isolation) | **Automated, needs the `claude` CLI** (skips cleanly without it): `bun scripts/e2e-claude-code-auto-mode.mjs` — real proxy + SDK, the REAL Claude Code CLI in `--permission-mode auto`. Asserts the classifier's side requests are isolated as `independent-request:auxiliary-request` on both the shape and request-class header paths, every later main request continues its session, and nothing collides or is refused. **Run before releases touching the independence guards, the turn lease, or Claude Code detection** | 2026-09-30 |
+| E72 | [Claude Code Agent-tool subagent session isolation](#e72-claude-code-agent-tool-subagent-session-isolation) | **Automated, needs the `claude` CLI** (skips cleanly without it): `bun scripts/e2e-claude-code-subagent-session.mjs` — real proxy + SDK, the REAL Claude Code CLI spawning two parallel Agent-tool subagents. Asserts each subagent resumes its own session, the parent keeps resuming across subagent activity, nothing collides, and no flow waits on another's session lease. **Run before releases touching session keys, the turn lease, account routing, or Claude Code detection** | 2026-10-01 |
+| E73 | [Unknown thinking display values](#e73-unknown-thinking-display-values) | **Automated**: `bun scripts/e2e-thinking-display-interactive.mjs` — actual Claude Code 2.1.287 TUI in a PTY, real proxy/SDK/bundled subprocess. Requires an answer rendered in the client, live-prompt framing, supported-display controls and joined cleanup. The separate HTTP-shaped gate remains a backend smoke test. **Run before releases touching thinking passthrough or the SDK/CLI version** | 2026-10-01 |
+| E79 | [Stopped turn: discarded output resumes, kept output replays](#e79-stopped-turn-discarded-output-resumes-kept-output-replays) | **Automated**: `bun scripts/e2e-client-abort-resume.mjs --fixture [--case=all]` (model-free: real built server under Node, real Claude Code child, scripted upstream; `--case=all` adds real Pi 1.4.0 and OpenCode 2.2.0 with their Meridian integrations) and `E2E_ALLOW_LIVE_MODEL=1 bun scripts/e2e-client-abort-resume.mjs --live`. A client stops a streamed turn after text arrives; the next turn must resume the kept session when the client discards the partial and replay with the partial when it keeps it, including a strict client that waited out the stop. **Run before releases touching client cancellation, interrupted-turn marking or lineage resume** | 2026-11-02 |
+| E80 | [Claude Code in-process teammate session isolation](#e80-claude-code-in-process-teammate-session-isolation) | **Automated, needs the `claude` CLI and `tmux`**: `bun scripts/e2e-claude-code-teammate-session.mjs` — real proxy + SDK, the REAL interactive Claude Code CLI (agent teams on) spawning two named teammates. Asserts the teammates' `name@team` agent ids each get their own session key, every teammate and parent turn after the first resumes, nothing collides, and no flow waits on another's session lease. **Run before releases touching session keys or Claude Code detection** | 2026-11-10 |
+| E81 | [Abandoned turn lock after a failed release](#e81-abandoned-turn-lock-after-a-failed-release) | **Automated, needs the `claude` CLI, non-root**: `bash scripts/e2e-abandoned-turn-lock.sh` — real proxy + SDK, the REAL Claude Code CLI and model. Makes the turn-lock directory read-only while turn 1 streams so the lock release fails, restores it, then asserts turn 2 continues the conversation promptly and no lock is left. **Run before releases touching the cross-process turn coordinator** | 2026-11-13 |
+| E82 | [Torn turn lock after a host crash](#e82-torn-turn-lock-after-a-host-crash) | **Automated, needs the `claude` CLI, Linux**: `bash scripts/e2e-torn-turn-lock.sh` — real proxy + SDK, the REAL Claude Code CLI and model. Leaves the conversation's turn lock as a host crash left it (an `owner.json` of NUL bytes, dated before the current boot) between turn 1 and turn 2, then asserts turn 2 continues promptly and no lock is left. **Run before releases touching the cross-process turn coordinator** | 2026-11-15 |
 
 | P1 | [Profile: List & Auth Status](#p1-profile-list--auth-status) | `/profiles/list` returns profiles with emails, login status, auth timestamps | - |
 | P2 | [Profile: Switch via API](#p2-profile-switch-via-api) | `POST /profiles/active` switches profile; health endpoint reflects new email | - |
@@ -4434,6 +5417,59 @@ entry. Through the live proxy (E17 shape): output 306 → 144 and cache_read
 *"I attempted to read that file, but the tool call w…"* — content the client
 never sees and the account is billed for.
 
+## OpenCode agent instruction changes (#1404)
+
+`node scripts/e2e-opencode-agent-switch.mjs` runs an isolated real OpenCode
+2.0.21 server with the generation-matching Meridian plugin installed by actual
+`setup --v2`. Set absolute `E2E_MERIDIAN_ROOT`, `E2E_OPENCODE_BIN`,
+`E2E_NATIVE_BIN`, `E2E_PLUGIN_PATH` (installed server scrub) and
+`E2E_EVIDENCE_DIR`. The default uses an owned loopback model responder through
+the real SDK/native CLI; it proves model-facing instruction/history delivery,
+not real-model acceptance. `E2E_EXPECT=baseline` requires the old prompt to
+survive the switch; the candidate requires build → reviewer → unchanged reviewer
+→ build to deliver absent/present/present/absent system canaries while retaining
+the first user turn. Hidden title calls remain detached.
+Same-agent dynamic context must retain normal resume; the fingerprint-context
+suite and the agent-context HTTP controls protect that cache behavior. This
+gate covers an explicit primary-agent switch, rather than same-agent config edits.
+
+`--live` additionally requires `E2E_ALLOW_LIVE_MODEL=1` and a private
+`E2E_LIVE_PROFILE_FILE` containing one access-only OAuth profile, plus
+`E2E_USAGE_GUARD_FILE` pointing to the fresh read-only included-usage report.
+The relay pins Haiku 5.5, stops on refusal
+or an unexpected model, and never retries a failed acceptance run. Retain the
+setup, discovery, signed client-plugin, server-scrub and joined-child witnesses.
+The reported OpenCode 2.0.31/Linux/native 2.1.301 tuple remains a separate
+qualification gate until setup supports that exact client. Run all four live
+E41 modes for the affected session/resume behavior before acceptance.
+`--live --diagnose` keeps the same client/plugin preflight and denies generation
+before forwarding, for transport diagnostics without spending a model turn.
+
+## OpenCode E41 plugin qualification
+
+`scripts/e2e-qualified-passthrough-turns.mjs` requires **both** installed plugins:
+`E2E_CLIENT_PLUGIN_PATH` points to the matching package's bundled
+`dist/meridian/index.js`, and `E2E_PLUGIN_PATH` to the installed server scrub.
+Missing, wrong-package, changed or inert client plugins fail before grant access.
+The protocol host executes the real client `config` and `chat.headers` hooks,
+checks their session/request/agent outputs, and uses those outputs on every
+request; it does not manufacture replacement headers. Reports retain package
+identity, hashes, hook counts and errors. Server scrub activation and invocation
+are checked independently. Do not use the older plugin-less direct script.
+
+This remains a protocol host, not the OpenCode executable. Separately qualify
+the actual client with `scripts/e2e-mcp-client-opencode.mjs`; its short read and
+continuation check does not replace E41's four-mode gate. Use explicit live
+opt-in, an owned access-only grant, exact model and isolated runtime as described
+by the harness. The required matrix remains `PROBE_PARALLEL=0|1` ×
+`--stream`/no flag with all batching, history, model, cache and join assertions.
+
+The earlier plugin-incomplete sequential JSON run passed protocol predicates;
+SSE failed cache continuity and exact-model identity. Neither is qualified
+acceptance under the plugin requirement. The matrix stopped before parallel
+arms; no new live success follows from the credentialless plugin-host checks.
+See [durable evidence](docs/maintenance/evidence/1283-current-main-20261012/REVIEW.md).
+
 ## E41: Passthrough multi-turn: one call, one answer
 
 **What it proves:** across dependent and parallel forwarded tool calls, the active
@@ -4455,6 +5491,18 @@ bun scripts/e2e-passthrough-turns.mjs --stream
 PROBE_PARALLEL=1 bun scripts/e2e-passthrough-turns.mjs
 PROBE_PARALLEL=1 bun scripts/e2e-passthrough-turns.mjs --stream
 ```
+
+Before interpreting a signed-thinking run, the offline fidelity control can
+check JSON replay, streaming thinking/signature deltas, and redacted data:
+
+```bash
+bun scripts/e2e-e41-thinking-fidelity.mjs
+```
+
+It compares the original parser/projection with E41's shared response helper
+using owned synthetic blocks and makes no model calls. It establishes harness
+fidelity, while the live matrix still establishes SDK history and caching.
+See the [evidence and remaining #1245/#1220 cache gate](docs/maintenance/evidence/e41-thinking-fidelity.md).
 
 **Pass criteria** (asserted, non-zero exit on any):
 
@@ -4501,9 +5549,18 @@ changing request bodies. It also proves that durable primary lineage survives
 real V2 tools, a Meridian restart, undo, fork, and parallel subagents.
 
 Validate all supported beta hosts, `0.0.0-beta-18314`, `0.0.0-beta-18866`,
-and `0.0.0-beta-19271`, plus the released 2.0.16 host below.
+and `0.0.0-beta-19271`, plus the released 2.0.16, 2.0.21 and 2.0.31 hosts below.
 The beta CLI can update itself, so the automated gate verifies its exact version
 before and after each run and disables automatic updates. Use isolated installs:
+
+Live beta runs now use `e2e-qualified-opencode-proxy-host.mjs`. Set
+`E2E_ALLOW_LIVE_MODEL=1`, `E2E_LIVE_PROFILE_FILE` to a private access-only
+OAuth profile array, `E2E_PLUGIN_PATH` to the installed server scrub,
+`E2E_NATIVE_BIN` to the qualified native CLI, and `E2E_PROXY_REPORT_DIR` to an
+owned artifact directory. Each actual proxy subprocess records its SDK child
+exit/close and pipe-close witnesses; preserve both distinct process reports
+across the restart before deleting the grant. Live effort discovery targets
+Haiku 5.5; the offline fixture retains its controlled Haiku 4.5 catalog.
 
 ```bash
 npm install --prefix /tmp/opencode-18314 @opencode-ai/cli@0.0.0-beta-18314
@@ -4515,14 +5572,27 @@ E2E_OPENCODE_BIN=/tmp/opencode-18866/node_modules/.bin/opencode2 bun scripts/e2e
 E2E_OPENCODE_BIN=/tmp/opencode-19271/node_modules/.bin/opencode2 bun scripts/e2e-opencode-v2-package.mjs --live --extended
 ```
 
-The released 2.0.16 host uses the `@opencode/cli` binary and a different plugin
+The released 2.0.16, 2.0.21 and 2.0.31 hosts use the `@opencode/cli` binary and a different plugin
 domain API. Its committed headless gate launches an isolated OpenCode client,
 installs the bundled plugin through `meridian setup --v2`, and forwards its real
 Anthropic traffic to a real Meridian SDK/model through a local relay. It checks
 title and generate detachment, signed primary headers, a resumed session's prior
-user input, cold model discovery of `#xhigh`, a real read-tool result, a fork
+user input, model discovery/adoption of `#xhigh`, a real read-tool result, a fork
 that cannot advance or attest as the original root, and compaction that remains
-on the root while using its lower tier. The relay stores sanitized request facts
+on the root and keeps the conversation's model tier (`fork-compaction`; the
+routed model is read from telemetry correlated by the exact request ID, and
+`E2E_EXPECT_COMPACTION_MODEL=opus[1m]` asserts it for an Opus run; `E2E_COMPACTION_SOURCE`
+observes an older plugin build as a control). The stable gate now requires an
+explicit `--fixture` or `--live`. Live mode uses an already-running,
+operator-authorized, dedicated single-profile loopback proxy (`E2E_PROXY_URL`);
+it rejects pools and unknown/future usage observations and never creates a proxy
+with ambient owner credentials. Pin the loaded server scrub with
+`E2E_SCRUB_VERSION`, set `E2E_ALLOW_LIVE_MODEL=1`, and supply the proxy's shared
+test attestation key privately in `E2E_ATTESTATION_KEY`. Before inference it
+requires fresh included-capacity evidence, disabled paid Extra Usage, the actual
+active scrub, and an active exact-path client plugin in the generating server.
+The final scrub identity/error/invocation checks are retained even on failure.
+The relay stores sanitized request facts
 and system-block lengths, and the per-turn client output remains in its isolated
 artifact directory. Model wording is not used as the sole assertion.
 
@@ -4530,18 +5600,38 @@ artifact directory. Model wording is not used as the sole assertion.
 npm install --prefix /tmp/opencode-2016 @opencode/cli@2.0.16
 npm run build
 E2E_OPENCODE_BIN=/tmp/opencode-2016/node_modules/.bin/opencode \
-  bun scripts/e2e-opencode-v2-stable-live.mjs
+  bun scripts/e2e-opencode-v2-stable-live.mjs --fixture
+# For an admitted live run, supply the external proxy/key and scrub pin above,
+# replace --fixture with --live, and set E2E_ALLOW_LIVE_MODEL=1.
+# Repeat with @opencode/cli@2.0.21 and E2E_OPENCODE_VERSION=2.0.21.
+# Repeat with @opencode/cli@2.0.31 and E2E_OPENCODE_VERSION=2.0.31.
 # With E2E_MERIDIAN_ROOT pointing at an independently installed npm pack
 # consumer, repeat the same command before merging. Repeat after publication
 # with a fresh registry install before closing a release gate.
 ```
 
-For a Linux client in a container, install the same pack and 2.0.16 binary in
-that container. `E2E_PROXY_URL` can point the probe at an independently started
-candidate Meridian proxy; set `E2E_ATTESTATION_KEY` to the same test key on both
-sides. The normal invocation starts its own isolated proxy. A container client
-with a macOS proxy verifies the Linux client path, while a full Linux deployment
-requires the proxy and its SDK credentials to run there too.
+The stable gate records original client/server process exit, close and captured
+pipe joins, validates signatures rather than header presence, requires assistant
+answers rather than tool-output receipts, and checks completed compaction state.
+It does not establish cold unseeded startup or a Meridian restart; the beta gate
+retains those separate arms. An external proxy's native SDK child custody and
+actual provider model identity need their own evidence, not the requested model
+ID in this report. A container client with a forwarded loopback macOS proxy
+verifies the Linux client path, not a full Linux deployment.
+
+For Desktop 2.2.0, pin
+`E2E_OPENCODE_VERSION=2.2.0` and
+`E2E_OPENCODE_BIN=/Applications/OpenCode.app/Contents/Resources/opencode-cli`.
+The source and independently installed package fixture runs pass on Darwin
+arm64. The Opus 5.5 live gate also passes with 12 correlated HTTP 200 requests,
+successful assistant answers, actual model identity from public SDK history,
+and the expected compaction tier. Its route is explicitly profile-pinned;
+it does not qualify unpinned priority failback. The older Opus 5 marker refusal
+is retained separately, not claimed fixed by this result. Recording relays
+disable Bun's default 10-second idle cutoff and retain the explicit 120-second
+request deadline. In-band provider errors stop qualification rather than
+allowing a successful automatic retry to hide them. See
+[the qualification evidence](docs/maintenance/evidence/opencode-desktop-220-20261028/README.md).
 
 The reporter's exact captured OpenCode 2.0.16 system block for issue #1094 has
 not been provided. The gate measures and forwards the actual client-generated
@@ -4567,12 +5657,14 @@ Discovery attempts the client abandons when a one-shot process exits are
 recorded and allowed; at least one must complete, and no attempt may fail for
 any other reason.
 
-In `--live --extended` the gate additionally selects
-`anthropic/claude-haiku-4-5#xhigh` and requires the run to succeed with
-`effort: "xhigh"` reaching the proxy. That variant is
-`provider.no-route — Variant unavailable` without discovery, so a pass can only
-come from the applied catalog. It needs the warm server that `--extended`
-starts: a one-shot client process outruns the catalog reload (#1008).
+In `--live --extended` the gate selects `anthropic/claude-haiku-5-5#xhigh`
+and requires the primary request to carry `xhigh` in either `effort` or
+`output_config.effort`, matching Meridian's accepted wire forms, and complete
+upstream. The live catalog advertises Haiku5.5 with a 1M window. Detached title
+requests remain in the trace but are not required to finish before the primary
+answer. The controlled offline Haiku4.5 fixture above retains the strict
+Meridian-only discovery and cache-invalidation assertions; live Haiku5.5 alone
+does not prove that the selected variant is absent from the client's own catalog.
 
 `--no-discovery` is the negative control. The fixture answers the catalog request
 with 404 and the whole gate must still pass, proving discovery fails closed
@@ -4772,6 +5864,157 @@ condition we cannot cause, not the behavior under test.
 **Verified:** 2026-09-08. Both modes pass. Against the contributor's suffix fix
 alone the gate fails with the refused attempt recorded 500 and no failover,
 which is what identified the missing status allowance.
+
+### Delayed refusal after an SSE heartbeat
+
+Run the credentialless packaged-path gate against an independently installed tarball:
+
+```bash
+E2E_SSE_WORKING_FIXTURE=1 \
+  E2E_MERIDIAN_PKG=/path/to/node_modules/@rynfar/meridian \
+  E2E_SSE_MODEL=claude-opus-5-5 \
+  node scripts/e2e-sse-quota-failover-heartbeat.mjs
+```
+
+The real SDK/CLI reaches a local account-refusal fixture delayed past the
+15-second heartbeat, then a local answering fixture. The gate requires headers
+and a heartbeat before the first refusal, exactly one refused telemetry attempt
+and one answering profile, no leaked suppressed error, and non-stream parity.
+This exercises transport mechanics, not live subscription or actual-client behavior.
+
+For the bounded live answering leg, omit E2E_SSE_WORKING_FIXTURE and provide
+E2E_ALLOW_LIVE_MODEL=1, a mode-0600 E2E_LIVE_PROFILE_FILE with one access-only
+OAuth profile, E2E_CLIENT_PLUGIN_PATH pointing to the installed V1 plugin, and
+E2E_PLUGIN_PATH pointing to the installed server scrub (version assertions use
+E2E_CLIENT_VERSION / E2E_SCRUB_VERSION). Both plugins preflight before the grant
+is read; actual client hooks generate request headers and active server scrub
+is checked before and after requests. Original children/pipes must join before
+the final report succeeds. Use an isolated container for credential and SDK state.
+The refused leg always remains a local fixture. This is a protocol host, not the
+OpenCode executable or naturally exhausted-account evidence. Real affected-client
+acceptance, actual model identity and four-mode E41 remain separate gates. Do not
+use fixtures as substitutes or enable paid usage to manufacture a refusal.
+
+## Priority-routed cancel stops the model (E87)
+
+**What it proves:** a request routed by `active+priority` is stopped at the
+model when its client cancels or goes away, when the session-turn watchdog
+fires, or when a parent session's cancellation or shutdown reaches it, as a
+request under manual routing already was. Before, every priority attempt
+adopted the request's abort link and the handler detached it on return; the
+priority dispatch returns from inside that handler, so the link was detached
+while the first attempt was still running, and none of those aborts reached the
+SDK child.
+It ran on to the end of its turn, on the account's allowance. Now only the
+handler that made a link detaches it; the request's own link is detached once
+the request is over.
+
+On current main a priority-routed stream sends its headers before an account
+answers, so a streaming client that goes away is also seen by its response
+body being cancelled, which stopped the model before this fix too. What was
+still deaf: a non-streaming client going away, the session-turn watchdog,
+subtree cancellation and shutdown.
+
+### Run it
+
+```bash
+bun test src/__tests__/priority-client-cancel.test.ts               # HTTP, mocked SDK
+npm run build && bun scripts/e2e-claude-code-priority-cancel.mjs   # real client, built proxy under Node, SDK and CLI; scripted API; no model calls
+```
+
+The gate's scripted API holds each turn's first byte for 20 s. Its client legs
+kill the client once the SDK child's turn reaches the API; its watchdog legs
+keep the client and give the proxy a 4 s session-turn hold. Each leg waits for
+every request the SDK child had open there to close. `CANCEL_GATE_SERVER`
+names another build's `dist/server.js`, to run the gate against older code.
+
+The supplemental Node harness also covers a nonstreaming HTTP disconnect,
+parent/child cancellation and a queued child, with actual SDK/native process
+and pipe custody. It uses a scripted upstream by default:
+
+```bash
+E2E_NATIVE_BIN=/absolute/path/to/claude \
+E2E_EVIDENCE_DIR=/absolute/new/evidence-directory \
+E2E_CANCEL_CASE=nonstream \
+node scripts/e2e-priority-cancellation.mjs
+```
+
+Build first. Set `E2E_MERIDIAN_ROOT` to an independently installed candidate
+or baseline package root to exercise its `dist/server.js`. Other cases are
+`watchdog`, `subtree` and `queued`. `--baseline` expects the old nonstream,
+watchdog and subtree defect; queued cancellation must pass on both heads.
+The observation window remains five seconds and the watchdog eight seconds.
+A Docker host must have a valid machine ID and `/proc`; generate a fresh
+container machine ID before starting rather than bypassing the startup guard.
+Use a task-owned `--rm` container and preserve the evidence outside it.
+
+`--live` requires `E2E_ALLOW_LIVE_MODEL=1`, a mode-0600
+`E2E_LIVE_PROFILE_FILE` and `E2E_USAGE_GUARD_FILE` matching the committed
+`profileHistoryAdmission.mjs` contract. The grant contains two distinct owned
+OAuth-token profiles named `pool-a` and `pool-b`; only `pool-a` may forward
+inference. The guard must record a fresh official profile check, active paid
+plan, disabled paid ExtraUsage, a bounded included attempt and a known-spent
+non-inference spare. Never put tokens in a command line, log or evidence.
+The harness stops on provider rejection, overage or a different actual model;
+it does not refresh tokens or switch inference accounts to obtain a pass.
+
+Live acceptance requires the provider response model/message ID to match the
+original observed native PID, init and message_start. Original native
+exit/close/stdout/stderr and host custody must join. Only public SDK history
+metadata is retained; an interrupted generation may have no completed public
+assistant message. The disposable native home/config/session tree is removed
+after joins, while reports and logs remain in the evidence directory.
+HTTP closure is observed directly; billing after cancellation is not measured.
+Literal native interactive Escape, platform comparisons and four E41 modes
+remain separate acceptance evidence.
+
+### Verified
+
+2026-10-16, Linux x64, Bun 1.3.14, Node 22.13.0, against the server of
+current main (ca716c36) and of this change.
+
+HTTP, mocked SDK (`priority-client-cancel.test.ts`, 3 s turns): a plain
+request, a streaming one cancelled before its first byte, one on the account a
+failover reached, a turn the watchdog stops, a child turn its parent session's
+cancellation stops, a turn shutdown stops, and a manual-routing control. Main:
+1 pass, 6 fail (only the control passes; each priority turn runs its full
+3 s). This change: 7 pass. The offline gate below runs only the client and
+watchdog legs; subtree cancellation and shutdown are shown with the mocked SDK
+only.
+
+Offline gate, Claude Code 2.1.301 as the client, scripted API:
+
+| Leg | main (ca716c36) | This change |
+|---|---|---|
+| manual, client killed | closed 1,487 ms after | closed 1,487 ms after |
+| active+priority, client killed | closed 1,484 ms after | closed 1,523 ms after |
+| manual, 4 s watchdog | closed 3,147 ms after | closed 3,326 ms after |
+| active+priority, 4 s watchdog | 1 request still open 20 s later | closed 3,202 ms after |
+
+The source run of this gate (2026-10-06, client 2.1.291, platform not
+recorded, on the source branch before main's streaming priority relay) was not
+re-run against this build. It recorded the client-killed active+priority leg
+leaving 2 requests open 20 s later before the fix and closing 28 ms after it.
+
+### Live evidence owed
+
+- A real account pool under `active+priority`: Esc on a Claude Code turn still
+  thinking, and a non-streaming client that goes away, each stopping the model
+  (no further output tokens billed after the cancel).
+- An orchestrator cancelling priority-routed subagents still queued for an SDK
+  slot or starting their CLI.
+- The session-turn watchdog stopping a priority-routed turn against a real
+  model.
+- macOS (the contributor's platform) and Linux.
+
+### Not covered
+
+- The proxy run under Bun (`bun run ./bin/cli.ts`, which the supervisor uses
+  only when there is no build): @hono/node-server under Bun 1.3.14 (source
+  observation, not re-checked here) is never told of a client that goes before
+  the response's first byte, so no routing mode stops the model then.
+- Live accounts: the gate shows the SDK child's API request closed, not an
+  account's usage.
 
 ## E45: Codex auto-defer
 
@@ -5756,7 +6999,26 @@ Build first, then run `bun scripts/e2e-replay-tool-names.mjs` and again with `--
 
 ## E61: SDK nonstreaming fallback delivery
 
-Run `bun scripts/e2e-unstreamed-fallback.mjs`. This starts the real Agent SDK and Claude Code CLI behind an isolated proxy with a local Anthropic API fixture. The fixture refuses each upstream streaming request before `message_start` with the reported `rate_limit_error` shape and answers Claude Code's nonstreaming retry. The text case requires one downstream `message_start`, the answer, `end_turn`, and one `message_stop`; the tool case requires the captured client tool and `tool_use` stop. A successful upstream streaming response must still pass unchanged. The tool case uses `MERIDIAN_PASSTHROUGH_MAX_TURNS=4` in its isolated environment so the CLI can complete its internal denied-tool turn. The fixture proves SDK/CLI fallback and proxy delivery, not that a live Anthropic burst will occur on demand. `--case=text`, `--case=tool`, and `--case=control` select individual cases for before/after comparison; `E2E_MERIDIAN_ROOT` selects another checkout.
+Run `bun scripts/e2e-unstreamed-fallback.mjs`. This starts the real Agent SDK and Claude Code CLI behind an isolated proxy with a local Anthropic API fixture. The fixture refuses each upstream streaming request before `message_start` with the reported `rate_limit_error` shape and answers Claude Code's nonstreaming retry. The text case requires one downstream `message_start`, the answer, `end_turn`, and one `message_stop`; the tool case requires the captured client tool and `tool_use` stop. A successful upstream streaming response must still pass unchanged. The tool case uses `MERIDIAN_PASSTHROUGH_MAX_TURNS=4` in its isolated environment so the CLI can complete its internal denied-tool turn. The tool-capped case keeps the default one-turn cap, so the CLI ends with `Reached maximum number of turns (1)` after the denied call; it must deliver the same tool envelope instead of an SSE error. The fixture proves SDK/CLI fallback and proxy delivery, not that a live Anthropic burst will occur on demand. `--case=text`, `--case=tool`, `--case=tool-capped`, and `--case=control` select individual cases for before/after comparison; `E2E_MERIDIAN_ROOT` selects another checkout.
+
+Optional `E2E_CLAUDE_BIN=/absolute/path/to/claude` selects an exact installed CLI after the fixture clears inherited Meridian settings. The harness asserts and prints the proxy's resolved executable path. It uses an empty isolated Claude config directory, clears inherited auth tokens, makes Meridian credentials read-only, and disables updates and nonessential subprocess traffic; the API profile supplies only a dummy local key. This is credentialless SDK/CLI fixture evidence and does not establish actual Pi, model, or provider acceptance.
+
+For the actual Pi path in #1289, `scripts/e2e-pi-capped-unstreamed.mjs --controlled`
+uses installed Pi 1.0.2, SDK 0.2.141, CLI 2.1.285 and independently installed
+Pi scrub 0.2.2 with the same local streaming refusal. Set `E2E_MERIDIAN_ROOT`,
+`E2E_PI_CLI`, `E2E_NODE_BIN`, `E2E_CLAUDE_BIN` and `E2E_PLUGIN_PATH` to those
+assets. It checks the real client read and exact returned receipt, plugin
+routing/content, the default one-turn cap, checkpoint fork, saved-session
+follow-up and the active history through supported `getSessionMessages()`.
+Run the identical harness against unchanged main and the candidate.
+
+The separate explicit `--live` arm requires `E2E_LIVE_PROFILE_FILE`, a private
+access-token-only supported `oauth-token` profile snapshot, and verifies actual
+Opus 5.5 assistant model metadata. The local API arm consumes no model quota
+and proves no provider access. Both arms retain the scrub's leftover docs-wrapper
+qualification; #1289 omits its reporter's Pi version and OS. Run E41's four
+modes separately for cache and multi-call history evidence. Raw HTTP with Pi
+headers remains a protocol control, not actual Pi proof.
 
 ## E62: Legacy single-step tool handoff
 
@@ -5872,6 +7134,460 @@ trimmed 12 messages (~3114 estimated tokens) and answered from the kept tail.
 not reproduced live, and neither was the reactive retry, which needs a real
 overflow from the model. Those remain covered only by the mocked envelope tests.
 
+## E71: Claude Code auto-mode classifier isolation
+
+**What it proves:** Claude Code's auto-mode permission classifier no longer
+breaks session resume.
+
+The classifier sends the conversation's own `metadata.user_id` session id with
+a short transcript of its own (`tools=0 stream=false`, one or two messages).
+Read as a turn, it classified `unrelated-history`, fresh-replayed and
+overwrote the conversation's mapping, so the next real request diverged as
+well: with auto mode on, no turn resumed past a classifier call. It also
+waited behind the running turn on the session lease, which is exactly when
+the turn is waiting on it.
+
+The CLI names its request class in `x-claude-code-request-class`, but sends it
+only with `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`, to a first-party base URL, or
+under a remote flag. The adapter therefore uses the header when present and
+otherwise the shape: session key, no tools, not streamed. A request carrying
+the CLI's own `x-claude-code-session-id` needs nothing more, which also covers
+the session-state classifier (one `Current state: …` message, no stop
+sequence); any other request also needs a `</block>` or `</severity>` stop
+sequence.
+
+```bash
+bun scripts/e2e-claude-code-auto-mode.mjs
+```
+
+Direct claude-code adapter, isolated `CLAUDE_CONFIG_DIR`, scrubbed `CLAUDE*`
+environment and a dummy bearer token; the proxy keeps its real Claude Max
+authentication. Main model defaults to `sonnet` (`PROBE_MODEL`), because auto
+mode is gated by model. Each tool turn writes outside the client project: a
+write inside it is auto-allowed without consulting the classifier, and a run
+like that passes vacuously. The client talks to a recording relay in front of
+the proxy, because the proxy log never prints headers; the relay is what tells
+the header path apart from a shape match. Turn 4 runs with
+`CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`.
+
+**Pass criteria** (asserted, non-zero exit on any):
+
+- All four invocations exit 0 and answer correctly.
+- At least one request logs `diverged=independent-request:auxiliary-request`.
+  A run where the classifier never fires fails rather than passing vacuously.
+- Turns 1-3 send no request-class header; turn 4 sends one on every request,
+  and exactly the requests it labels `auxiliary` are isolated.
+- Every main request after the conversation's first logs
+  `lineage=continuation`. The classifier fires mid-turn, between a tool call
+  and its result, so checking only each turn's first request misses the damage.
+- No request logs `unrelated-history` or `concurrent-race`, and no invocation
+  is refused with a 4xx.
+
+Classifier `sessionWait` is reported, not asserted.
+
+**Before/after (2026-09-30, Linux x64, Bun 1.2.20, Agent SDK 0.2.141, Claude
+Code 2.1.286, `sonnet`).** Baseline `0ec52a2`: FAIL, 4 checks. 0 of 10
+requests isolated; all 3 classifier requests (`tools=0 stream=false
+msgCount=1`, one with request class `auxiliary`) classified
+`unrelated-history`, and the main request after each one (msgCount 5, 11, 20)
+diverged `unrelated-history` too. Branch: PASS. 3 of 10 requests isolated as
+`auxiliary-request` (2 by shape, 1 by header), 6 of 6 later main requests
+resumed, no collisions, classifier `sessionWait` 0ms each. The gate imports
+`src/` directly rather than the built bundle, and this run used Bun 1.2.20 (not
+the `packageManager` 1.3.11); neither affects the proxy path under test.
+
+**Live acceptance (2026-09-30, owner's working proxy, one ongoing auto-mode
+Claude Code session of ~700 messages).** The branch build replaced the
+installed 1.79.0 at 20:30:29 local; counts below are from the proxy journal,
+20:00 to 20:37, before an unrelated subagent collision began.
+
+| | 1.79.0 (20:00–20:30) | Branch (20:30–20:37) |
+|---|---|---|
+| Main requests resumed (`continuation`) | 2 of 32 | 10 of 12 |
+| Classifier requests isolated | 0 of 4 | 6 of 6 |
+| Max session-lease wait, classifier / main | 105s / 189s | 0ms / 16ms |
+| Cache hit per request (journal `usage:` lines) | 14–98%, median 64%, all requests | 100% on resumed main requests; 38–39% on classifier calls |
+
+The two branch requests that did not resume: the first after the restart
+(`not-found`, because earlier classifier calls had already overwritten the
+mapping), and one `modified-history` from an interrupted turn.
+
+## E72: Claude Code Agent-tool subagent session isolation
+
+**What it proves:** Claude Code's Agent-tool subagents no longer break the
+parent conversation's session resume, and each subagent resumes its own.
+
+A subagent sends its parent's own `metadata.user_id` session id while running
+a multi-turn conversation of its own; background subagents even overlap the
+parent's turns. Under one key, parent and subagents read as
+`unrelated-history` to one another, so none of them resumed, and they queued
+on one session turn lease (3.9–189s observed live). The CLI stamps
+`x-claude-code-agent-id` on every subagent request — stable across that
+subagent's turns, distinct between subagents, sent without
+`CLAUDE_CODE_GATEWAY_HINT_HEADERS` — and the adapter keys a subagent
+`<sid>:agent:<agentId>`. Account routing (sticky and priority assignment)
+still follows the root `<sid>`, so subagents stay on the parent's account.
+
+```bash
+bun scripts/e2e-claude-code-subagent-session.mjs
+```
+
+Direct claude-code adapter, isolated `CLAUDE_CONFIG_DIR`, scrubbed `CLAUDE*`
+environment and a dummy bearer token; the proxy keeps its real Claude Max
+authentication. Main model defaults to `sonnet` (`PROBE_MODEL`). Default
+permission mode with `Bash(echo:*)` and `Agent` pre-allowed, so no auto-mode
+classifier runs (E71 covers it). Turn 1 asks for two parallel foreground
+subagents with two Bash calls each; turn 2 is a `--resume` follow-up. The
+client talks to a recording relay that stamps each request's `x-request-id`
+and records its agent id, because the proxy log never prints headers.
+
+**Pass criteria** (asserted, non-zero exit on any):
+
+- Both invocations exit 0 and answer correctly; every proxy request line maps
+  to a relayed request.
+- At least two distinct agent ids each made two or more requests. A run where
+  the model never spawns subagents fails rather than passing vacuously.
+- Every subagent request after that subagent's first logs
+  `lineage=continuation`.
+- Every main request after the conversation's first logs
+  `lineage=continuation`.
+- No request logs `unrelated-history` or `concurrent-race`; no main or
+  subagent request waits over 1000ms on a session lease; no invocation is
+  refused with a 4xx.
+
+**Before/after (2026-10-01, Linux x86_64, Bun 1.3.11, Agent SDK 0.2.141,
+Claude Code 2.1.287, `sonnet`).** Baseline `55b3110`: FAIL, 4 checks. Two
+subagents ran three requests each (`tools=19`, msgCount 2/5/8); all six
+classified `unrelated-history`, so 0 of 4 later subagent turns resumed, and
+the parent's request after them (msgCount 5) diverged `unrelated-history` too.
+Subagent session-lease waits were 1.7–8.9s. Branch: PASS. Two subagents, three
+requests each: 4 of 4 later subagent turns and 2 of 2 later main requests
+logged `lineage=continuation`, no request collided, and the longest
+session-lease wait across all 9 requests was 1ms. The gate imports `src/`
+directly rather than the built bundle.
+
+## E73: Unknown thinking display values
+
+**What it proves:** a request whose `thinking.display` the bundled Claude Code
+CLI does not know still runs, instead of killing the SDK subprocess.
+
+Interactive Claude Code in connector-text mode (seen on 2.1.287) sends
+`thinking: { type: "adaptive", display: "updates" }`. Meridian forwarded it to
+the Agent SDK, which passes `display` to its subprocess as
+`--thinking-display updates`; the bundled CLI accepts only
+`summarized|omitted|highlights` and exited 1 before the turn started
+(`sdk_termination reason=process_exit exit=1`), so every such turn failed.
+`buildQueryOptions` now forwards `display` only when the bundled CLI accepts
+it (`summarized`, `omitted`, `highlights`) and drops anything else, logging
+`thinking display "<value>" dropped`; the CLI then uses its default display.
+
+```bash
+bun scripts/e2e-thinking-display.mjs
+```
+
+The HTTP-shaped smoke test above uses the real proxy, Agent SDK and bundled
+subprocess; model `sonnet` (`PROBE_MODEL`). It clears `MERIDIAN_*` settings and
+uses its own config directory so disabled-thinking settings cannot mask the
+subprocess failure. It does not establish actual interactive-client behavior.
+
+The actual-client gate drives Claude Code 2.1.287 in a POSIX PTY, types the
+request after the TUI is ready, and reconstructs its terminal screen with
+Python 3, `pyte==0.8.2` and `wcwidth==0.2.13`. Build first; use an isolated native
+credential directory and the explicitly pinned client executable:
+
+```sh
+npm run build
+E2E_CLAUDE_CLIENT=/absolute/path/to/claude-2.1.287 \
+E2E_PROFILE_CLAUDE_DIR=/absolute/path/to/owned-native-credentials \
+bun scripts/e2e-thinking-display-interactive.mjs
+```
+
+Run that same command against a built unchanged checkout with
+`E2E_MERIDIAN_ROOT=/absolute/path/to/baseline` and
+`E2E_EXPECT_DISPLAY_FAILURE=1`: it requires the native `updates` rejection,
+not any arbitrary failure. On the fixed checkout, repeat with
+`E2E_DISPLAY_MODE=summarized`, `highlights`, and `disabled`. For the actual
+print-mode `omitted` control use `E2E_CLIENT_MODE=print E2E_DISPLAY_MODE=omitted`.
+Interactive 2.1.287 sends `updates` even for the `omitted` flag; do not label
+that run evidence that the SDK retained `omitted`.
+
+The harness isolates client settings, project, proxy config and session storage,
+uses the real SDK without replacing its result, observes the actual client HTTP
+body and native served model, requires the random receipt in both the completed
+HTTP turn and client output, and joins cleanup. It also requires the current
+request to be outside the replay-history envelope: this caught a second bug
+where trailing client `system` metadata made the current request historical.
+Only the replay copy now combines that metadata with the current user turn;
+lineage and budgets retain the original request. Preserved results and causal
+controls are in [the integration evidence](docs/maintenance/evidence/1230-interactive-thinking-display.md).
+
+**Pass criteria** (asserted, non-zero exit on any):
+
+- `display: "updates"` returns 200, streams the requested word, and emits no
+  `event: error`.
+- `display: "summarized"` still answers the same way.
+- No `thinking disabled` line: thinking actually reached the SDK.
+- The dropped `"updates"` display is logged exactly once.
+
+**Before/after (2026-10-01, Linux x86_64, Bun 1.3.11, Agent SDK 0.2.141,
+bundled CLI 2.1.284, `sonnet`).** Baseline `3cb65df`: FAIL, 2 checks — the
+`"updates"` request returned 200 with an `event: error` and no text (the
+subprocess had exited on `--thinking-display updates`) and nothing logged a
+drop; `"summarized"` answered. Branch: PASS, 4 of 4: both answered, thinking
+was not forced off, and the drop was logged once. Live, the owner's interactive Claude Code 2.1.287 session failed
+10 of 10 turns through the proxy with this error before the fix.
+
+## E74: Restart drain under overlapping traffic
+
+**What it proves:** `POST /drain` gives a supervisor an idle window while real
+requests overlap, without losing the request that arrives during it (#1224,
+contract #1282).
+
+```bash
+bun scripts/e2e-drain-live.mjs                     # build with the route
+bun scripts/e2e-drain-live.mjs --expect-baseline   # build without it
+```
+
+The script starts the proxy in-process with an API key and isolated config and
+session directories, starts one real streaming request, opens a drain, then
+sends a second real request (`E2E_MODEL`, default `claude-opus-5-5`). Costs a
+few cents of real tokens.
+
+**Pass criteria** (asserted, non-zero exit on any):
+
+- A keyless `POST /drain` is 401; the keyed one starts the drain.
+- The second request is held: `/inflight` shows `drain.held: 1`, it is not in
+  `total`, and no SDK query starts for it.
+- The first stream finishes untouched and `total` reaches 0 while the second is
+  still held.
+- Only the keyed `DELETE /drain` ends the drain; the held request then runs and
+  completes, and nothing is left held or in flight.
+
+With `--expect-baseline`, `POST /drain` must be 404 and the two requests must
+overlap (`total: 2`). The run proves the hold in-process under Bun with a real
+model; it does not drive a real supervisor or restart.
+[Evidence](docs/maintenance/evidence/1224-drain-live-20261013/README.md).
+
+## E75: Readiness follows the instance's real Claude egress
+
+**What it proves:** `/readyz` fails `upstream-claude` after real connection
+failures and recovers on a real answer (#1232, contract #1281).
+
+```bash
+bun scripts/e2e-upstream-reachability-live.mjs
+```
+
+The proxy runs in-process with shortened `MERIDIAN_UPSTREAM_UNREACHABLE_*`
+thresholds. One real request records an answer; the egress is then cut for
+real by pointing the SDK subprocess at a proxy port nothing listens on, with
+retries off. Pass criteria: requests fail; `/health` reports `upstream.claude`
+`unreachable` with the failure kind; `/readyz` fails `upstream-claude` while
+`/livez` stays up; after the hold `/readyz` admits traffic (`probing`) and one
+real answer clears the run. The isolated config has no profiles, so `/readyz`
+also fails its separate `profiles` check; the gate reads only the
+`upstream-claude` line.
+[Evidence](docs/maintenance/evidence/1232-reachability-live-20261014/candidate-report.json).
+
+## E76: Consecutive auxiliary replays reuse their cached history
+
+**What it proves:** a run of Claude Code side calls over a growing history
+reads the shared prefix from the prompt cache instead of rewriting it (#1297).
+
+```bash
+bun scripts/e2e-auxiliary-cache-live.mjs                     # build with the fix
+bun scripts/e2e-auxiliary-cache-live.mjs --expect-baseline   # build without it
+```
+
+Sends three caption-shaped requests (agent id header, streaming, the client's
+tools, the caption prompt appended to the last user message) over one subagent
+history that grows by a tool round each time, with a fresh nonce so no earlier
+run's cache is hit (`E2E_MODEL`, default `claude-sonnet-5-5`). Every caption
+must be handled as an auxiliary request. With the fix, captions 2 and 3 read at
+least 80% of what caption 1 wrote and write under half of it.
+[Evidence](docs/maintenance/evidence/1297-auxiliary-cache-20261014/README.md).
+
+## E77: Progress captions from the interactive client
+
+**What it proves:** a subagent's progress captions leave its working session
+alone with the real interactive Claude Code client (#1288, #1292).
+
+```bash
+bun scripts/e2e-claude-code-captions-interactive.mjs [--expect-baseline]
+```
+
+Print mode never sends captions, so the script drives the interactive TUI in a
+PTY (`scripts/e2e-claude-code-captions-interactive-driver.py`, Python 3 only)
+with two subagents kept busy for two minutes. A recording relay ties each proxy
+log line to its agent id. Pass: at least one caption is handled as an auxiliary
+request and the next request of each captioned subagent resumes
+(`lineage=continuation`). `--expect-baseline` requires no isolated caption and a
+`modified-history` divergence. Both builds also show early divergences in the
+interactive flow (a tool-less streamed request at startup, each subagent's first
+request repeated); those are outside this gate.
+[Evidence](docs/maintenance/evidence/1292-captions-interactive-20261014/README.md).
+
+## E79: Stopped turn: discarded output resumes, kept output replays
+
+**What it proves:** a client that stops a streaming turn after output reached
+it gets a next turn consistent with what it kept. Discarding the partial (Pi,
+Prime Agent) resumes the stopped turn's session with the prompt cache; keeping
+it (OpenCode, Oh My Pi) replays the conversation, partial included. See the
+session spec, *Interrupted turns*.
+
+```bash
+npm run build
+bun scripts/e2e-client-abort-resume.mjs --fixture
+E2E_PI_BIN=/path/to/pi E2E_OPENCODE_BIN=/path/to/opencode \
+  bun scripts/e2e-client-abort-resume.mjs --fixture --case=all
+E2E_ALLOW_LIVE_MODEL=1 bun scripts/e2e-client-abort-resume.mjs --live [--model=claude-sonnet-5-5]
+```
+
+The gate starts the built `dist/cli.js` under Node in its own process for each
+case, because only a real socket close is a disconnect: with the server and
+client in one Bun process the client's abort never reaches the server, the
+stopped turn completes and publishes, and the next turn resumes output the
+client never received, on any build. `--fixture` points the real Claude Code
+child at a scripted upstream in the harness through an `api` profile under an
+isolated HOME, so it needs no model, and the checks include what that upstream
+received for the next turn. `--live` uses the default Claude login read-only and
+stops on any usage refusal. Because that login lives in the real Claude config,
+live mode keeps the real HOME, and its SDK child writes the run's transcripts
+under that config's projects directory for the isolated workdir; the script
+never edits or deletes them. `E2E_MERIDIAN_ROOT` serves another built checkout
+as a before/after control, and `summary.json` records `/health`'s build identity
+per case.
+
+Cases (`--case=` a comma list; the four HTTP cases by default, `all` for six):
+
+- `discard`, `keep`: a direct HTTP client with Pi's headers (concurrent turns
+  allowed) sends a ~15k-token first turn, streams a second turn and closes it
+  after 40 characters of text (before `message_stop`), then sends the third
+  turn without the partial (`discard`) or with it as an assistant message
+  (`keep`).
+- `strict-discard`, `strict-keep`: the same with Prime Agent's headers, whose
+  adapter refuses a request that lost a commit race while waiting. The third
+  turn is sent while the second still holds the session, so it waits out the
+  stop's cleanup and marking (the interrupted-turn race exemption).
+- `pi` (fixture only, `E2E_PI_BIN`): real Pi 1.4.0 in RPC mode with the
+  Meridian extension installed by `meridian setup --client pi` under an
+  isolated HOME and `PI_CODING_AGENT_DIR`, with `E2E_PI_BIN`'s directory first
+  on PATH so setup's `pi --version` gate reads that Pi; turn 2 is stopped with
+  Pi's RPC `abort`, its Esc.
+- `opencode` (fixture only, `E2E_OPENCODE_BIN`): real OpenCode 2.2.0 behind
+  `opencode serve`, isolated per the [plugin preflight](#required-meridian-opencode-plugin-preflight):
+  `meridian setup --v2 --opencode-bin`, exactly one configured Meridian plugin,
+  reported `active` by `/api/plugin`, and its identity headers recorded by the
+  harness's relay; turn 2 is stopped with `POST /api/session/:id/interrupt`.
+
+Pass criteria (deterministic; model wording is never asserted):
+
+- `discard`, `strict-discard`, `pi`: `lineage=continuation` resuming the turn-1
+  session; the resumed history (supported `getSessionMessages` for the HTTP
+  cases) and, in `--fixture`, the upstream's next-turn input hold turn 1, the
+  stopped question and the new one but not the partial; in `--live` the resume
+  reads at least 90% of turn 1's cached prefix.
+- `keep`, `strict-keep`, `opencode`: `diverged=interrupted-turn-kept:kept-assistant`
+  with no resume; the replayed history and the upstream's input carry the
+  partial. The `opencode` case also asserts OpenCode sent the partial back as
+  an assistant message, the `pi` case that Pi sent none and that setup reported
+  the version `E2E_PI_BIN --version` prints.
+- `strict-*`: the third turn waited for the session (`sessionWait` > 0) and was
+  answered rather than refused.
+- All: the stop came before the turn finished and every `tool_use` is paired.
+
+`summary.json` keeps lineage lines, telemetry counters, request shapes and
+booleans only.
+
+## E80: Claude Code in-process teammate session isolation
+
+**What it proves:** named agents of a Claude Code agent team (in-process
+teammates, the `Agent` tool with a `name`) no longer break the parent
+conversation's session resume, and each teammate resumes its own. Companion
+of E72.
+
+A teammate sends its parent's `metadata.user_id` session id like an Agent-tool
+subagent, but its `x-claude-code-agent-id` is `<name>@<team>` (for example
+`alpha@session-2dfad12f`), not an opaque token. The adapter rejected that shape
+and keyed the teammate by the bare session id, so parent and teammates
+overwrote one another's mapping: every turn logged `unrelated-history`, replayed
+the whole history without the prompt cache, and queued on one turn lease. In a
+real session (Claude Code 2.1.322, ten teammates beside a ~200k-token parent)
+every parent turn for three hours read only the ~25k system/tools prefix from
+cache, waited 30–330s on the lease, and teammates failed with "Session turn
+exceeded its maximum hold time". The agent id pattern now also accepts one
+`@` between two token parts.
+
+```bash
+bun scripts/e2e-claude-code-teammate-session.mjs
+```
+
+Teammates exist only in the interactive REPL (`-p` runs a named agent as a
+plain subagent even with agent teams on), so the gate drives the client under
+tmux on a private socket (`tmux -L`), with onboarding and workspace trust
+pre-seeded in an isolated `CLAUDE_CONFIG_DIR` and
+`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`. Otherwise it is E72's setup: a
+recording relay ties each proxy line to the agent id it carried, and the
+pass criteria are E72's plus "at least two agent ids of the `name@team` shape
+made requests", so a run without teammates fails.
+
+**Before/after (2026-11-10, Linux x86_64, Bun 1.4.4, Claude Code 2.1.322,
+`sonnet`).** Baseline `upstream/main` (1.89.0): FAIL, 4 checks. Teammates
+`alpha@…` and `beta@…` made four requests each; all 12 non-first requests
+logged `lineage=new diverged=unrelated-history`, session-lease waits 0.7–3.6s.
+Branch: PASS. 6 of 6 later teammate turns and 5 of 5 later parent requests
+logged `lineage=continuation`, no collision, longest lease wait 2ms.
+Maintainer rerun (2026-11-13, Linux x86_64, Claude Code 2.1.323, `sonnet`):
+PASS. Teammates `alpha@…` and `beta@…` made four requests each; 6 of 6 later
+teammate turns and 5 of 5 later parent requests resumed, no collision across
+15 requests, longest lease wait 5ms.
+
+## E81: Abandoned turn lock after a failed release
+
+**What it proves:** a conversation whose cross-process turn lock failed to
+release (#1525: `ENOSPC` renaming the lock away on a full disk) no longer
+wedges. The proxy reclaims a lock stamped with its own incarnation whose lease
+it already ended, and keeps retrying the cleanup in the background.
+
+```bash
+bash scripts/e2e-abandoned-turn-lock.sh   # E2E_MODEL, CLAUDE_BIN, E2E_PORT, TURN2_LIMIT optional
+```
+
+Filling a real disk needs root, so the harness stages the same failure with a
+read-only `turn-locks` directory: the release's rename out of it fails with
+`EACCES` through the same path as `ENOSPC`. Write access is restored before
+turn 2, as freeing space would.
+
+**Before/after (2026-11-13, Linux x86_64 WSL2, Claude Code 2.1.323, `sonnet`).**
+Baseline `main` (`663311e`): FAIL. The release failed, turn 2 (`claude -p
+--continue`) queued behind the lock until its 120s client timeout and the lock
+remained. Branch: PASS. Turn 2 continued the conversation in 3s
+(`lineage=continuation`, session wait 25–62ms) and the lock was gone.
+
+## E82: Torn turn lock after a host crash
+
+**What it proves:** a conversation whose cross-process turn lock a host crash
+tore no longer wedges. After a crash on 2026-09-29 one conversation's lock was
+left with an `owner.json` of 338 NUL bytes, and every later turn of it waited
+out the acquire timeout and failed (38 times in 3 hours) until the directory
+was deleted by hand. The proxy now reclaims an ownerless lock whose last
+activity predates the current boot.
+
+```bash
+bash scripts/e2e-torn-turn-lock.sh   # E2E_MODEL, CLAUDE_BIN, E2E_PORT, TURN2_LIMIT, E2E_REPO optional
+```
+
+A host crash cannot be staged on demand, so the harness stages what it leaves:
+turn 1 runs and its lock's name is recorded, the proxy stops, and the lock is
+recreated with an all-NUL `owner.json` and every mtime an hour before the
+current boot (read from `/proc/uptime`). The proxy starts again and turn 2
+(`claude -p --continue`) follows.
+
+**Before/after (2026-11-15, Linux x86_64, Claude Code 2.1.322, `haiku`).**
+Baseline `main` (`3a48b0d`, same coordinator as 1.91.0): FAIL. Turn 2 hung until
+its 120s client timeout and the lock remained. Branch: PASS. The proxy logged
+the reclaim, turn 2 continued the conversation in 8s (`lineage=continuation`)
+and no lock was left.
+
 ## Concurrent transcript publication
 
 Run `bun scripts/e2e-publication-lifetime.mjs` and again with `--stream` after lifecycle or publication changes. This gate uses real Claude Max queries and two concurrent HTTP conversations, each with a fresh and resumed turn. A timing hook pauses each request after its real SDK writer lease is released, promotes its request pin as the owning proxy would, and runs a separate collector process before publication. The collector uses zero grace periods and the supported SDK deleter, exercising the destructive race in an isolated session store and disposable project.
@@ -5902,7 +7618,7 @@ Run `bun scripts/e2e-duplicate-checkpoint.mjs` in both modes. The real model mus
 Run `bun scripts/e2e-settlement-proof.mjs` in both modes to verify revised history following a completed real tool checkpoint. Require the supplied decision in the SDK input and answer, unchanged source history, and a resumed ordinary follow-up. Keeping old completed checkpoints must not force future turns to replay.
 
 
-## Claude Code and Oh My Pi trailing system reminders
+## Claude Code, Oh My Pi and OpenCode trailing system reminders
 
 Run `bun scripts/e2e-claude-code-system-delta.mjs` in both modes (`--stream`); repeat with `E2E_MODEL=claude-sonnet-4-6` and the `--image` flag to validate a native image tool result followed by a reminder. Require the actual tool result, reminder identifier and optional image color in the answer, checkpoint resume, no reminder promoted into the SDK system prompt, and unchanged source history through supported `getSessionMessages`.
 
@@ -5912,9 +7628,204 @@ Run the direct gate with `--blank-reminder` in both response modes, with and wit
 
 Repeat every case above with `--agent pi`. Oh My Pi upgrades developer-origin notes (advisor, async results, todo nudges) to a mid-conversation `system` turn after tool results, producing the same tail. The gate sends `x-meridian-agent: pi` and additionally requires telemetry to record `adapter=pi`, so a pass cannot come from Claude Code detection.
 
+Repeat every case above with `--agent opencode`. This protocol gate requires `E2E_CLIENT_PLUGIN_PATH` pointing to an installed `dist/meridian-v2/index.js` and `E2E_PLUGIN_PATH` pointing to the installed OpenCode server scrub. It executes the real V2 HTTP hook in an owned host fixture and verifies server scrub loading before inference, then hook invocation/error counts afterward. This does not replace the actual OpenCode 2.0.21 client before/after gate or E41/E42 acceptance. OpenCode 2 sends instruction updates (a changed `AGENTS.md`, a date rollover, an MCP or skill catalog change) as a native mid-conversation `system` turn after tool results on models that accept system updates, producing the same tail. The gate sends `x-meridian-agent: opencode`, an OpenCode user agent and an `x-opencode-session` key, and requires telemetry to record `adapter=opencode`.
+
 Run `bun scripts/e2e-claude-code-client.mjs` for the full installed Claude Code 2.1.259 → Meridian → real SDK loop. `E2E_CLAUDE_CLIENT` can name that exact client binary. The fixture isolates the outer client's settings and enables its `CLAUDE_CODE_FORCE_MID_CONVERSATION_SYSTEM` flag; `--bare` suppresses the shape and is unsuitable. The real CLI reads a disposable fixture, sends its native `<total_tokens>` system reminder, then resumes for an ordinary follow-up. Require both proxy continuations to resume, delivery of both reminders to SDK user history, correct answers, and unchanged source history.
 
 `--capture` runs only the real client's wire-format probe against a scripted local endpoint. It does not contact the SDK and is not a substitute for the full E2E gate. The fixture checks the exact client version; newer versions are separate compatibility targets. This case does not validate OpenCode/Orca cross-tool session ownership (#946).
+
+## Claude Code system turns across tool rounds (E77)
+
+The title's label is the one this gate carried where it was written, unrelated
+to the progress-captions section above. Code refers to this section by its name.
+
+**What it proves:** every tool round of a Claude Code conversation resumes its
+SDK session, where on `claude-fable-5-1` every round after the first replayed
+the whole conversation into a new one.
+
+With its `mid-conversation-system` feature on, claude-cli ends a tool-result
+request with a `system` turn. For Fable 5.1 it appends a reminder to that turn
+which lives for the one request. Captured from claude-cli 2.1.289 against a
+scripted API, turn by turn:
+
+```
+request 2   … user[tool_result ×2]
+            system[ "<total_tokens>14994880 tokens left</total_tokens>" (cache_control),
+                    "First privately list what you need next; then request every item
+                     that doesn't depend on another's result in this one response." ]
+request 3   … user[tool_result ×2]
+            system "<total_tokens>14994880 tokens left</total_tokens>"
+            assistant[tool_use] user[tool_result]
+            system[ "<total_tokens>14989880 tokens left</total_tokens>" (cache_control),
+                    "First privately list what you need next; …" ]
+```
+
+The token notice stays, with the number it was sent with. The reminder is gone
+from the earlier turn and a new one trails the new results. Its transcript
+records it as a `batching_reminder_sent` attachment. `claude-opus-5-5` and
+`claude-sonnet-5-5` get the system turn and no reminder (same client, same
+gate).
+
+Meridian hashed the request as it arrived, reminder included, so the next
+request never matched the stored history: `lineage=new
+diverged=modified-history`, a fresh SDK session and the conversation sent
+again as a replay. The first tool round did resume, because the request
+before it has no such turn, and that is the one round the earlier real-client
+gate (`e2e-claude-code-client.mjs`, 2.1.259) runs.
+
+Measured on a working proxy, 2026-10-05 18:30–18:53Z (nine Fable 5.1
+subagents of four Claude Code sessions; that proxy's telemetry rows and
+session log, which are private and not in the repository):
+
+| Fable request, by what the proxy made of it | Requests | Cache written | Cache read | Output |
+|---|---|---|---|---|
+| Tool round, `modified-history` (replayed) | 32 | 5,375,755 (167,992 each) | 1,147,626 | 351,685 (10,990 each) |
+| Tool round, `continuation` (resumed) | 6 | 60,110 (10,018 each) | 348,063 | 10,283 (1,714 each) |
+| Progress summary (auxiliary request) | 82 | 788,256 | 2,942,308 | 4,927 |
+| First request of a subagent (`not-found`) | 6 | 133,440 | 214,623 | 1,761 |
+
+The replayed rounds wrote seventeen times the cache of a resumed one and, with
+none of the model's earlier reasoning in a replay, produced six times the
+output.
+
+The fix is `canonicalizeClaudeCodeMessagesForLineage`
+(`src/proxy/adapters/claudecode.ts`), the hook OpenCode already uses for
+text it sends with one request only. Only the exact known batching reminder
+at the end of a `system` turn is excluded. Cache breakpoints do not establish
+that later text is transient: every other block, including durable text after
+a breakpoint and reminder lookalikes, remains significant. Message positions
+are kept, and the request the model reads is
+untouched: the reminder is still delivered with its round.
+
+### A system turn that is the reminder alone (claude-cli 2.1.294)
+
+On 2026-10-07/08 a contributor's orchestrators (client 2.1.294) sent Fable
+subagent rounds ending in a system turn that held the reminder and nothing
+else, and the next request carried no trace of it: the reply sat where the
+turn had been.
+
+```
+request k     … user[tool_result]  system[ "First privately list what you need next; …" ]
+request k+1   … user[tool_result]  assistant[thinking, text, tool_use]  user[tool_result]
+              system[ "First privately list what you need next; …" ]
+```
+
+The token notice is the CLI's `totalTokensReminder` (default
+`padded-countdown`), which its own budget settings leave out at times, so the
+turn can be the reminder alone. Stored as the tail of the lineage, it made
+every later round `modified-history`. From that proxy's persisted telemetry
+(Oct 6 18:38 to Oct 8 06:43; private, not in the repository): 187 Fable
+rounds replayed, every one with the same stored digest `eff8768460e3`, which
+is `system: [reminder]` hashed the way `lineage.ts` hashes a message. That
+came to 41.1M cache writes, about 226K each, where a resumed round of the
+same subagents wrote 21K. They came in bursts (Oct 7 13:00-17:00, Oct 8
+01:00-06:00): within one subagent the first three rounds resumed, then every
+round after replayed.
+
+Such a turn is left out of the lineage, but only at the end of a request, so
+no other message moves. The reply's SDK message UUID is recorded where the
+client puts the reply next time (`replyPosition`, the lineage's length). Before,
+it went after the request's last message, one past where the reply then sits,
+so an undo there would have rolled back to the wrong message.
+
+### Run it
+
+```bash
+bun scripts/e2e-claude-code-system-turns.mjs                    # claude-fable-5-1
+bun scripts/e2e-claude-code-system-turns.mjs claude-opus-5-5 --expect-no-reminder
+E2E_CLAUDE_CLIENT=node_modules/.bin/claude bun scripts/e2e-claude-code-system-turns.mjs
+```
+
+No model calls and no credentials: the client talks to the proxy with a dummy
+token, and the proxy's one profile is an API key against the scripted API.
+`ROUNDS` sets the number of tool rounds (default 5, minimum 2), `E2E_CLAUDE_CLIENT` the
+client (default `claude` on PATH) and `E2E_CLAUDE_PATH` the CLI the SDK
+drives. Not in CI: it needs the `claude` client binary.
+
+The gate tells the conversation's own SDK queries from the client's side calls
+by the client tools they are handed, not by their turn budget: tools the
+client defers lift the one-turn cap, and current clients defer.
+
+### Pass criteria
+
+- The client finishes and makes one request per tool round plus one for the
+  answer.
+- Every request after the first is `lineageType: continuation` with
+  `isResume`, and its SDK query has `resume` and `resumeSessionAt`.
+- No query after the first is a `<conversation_history>` replay, and the last
+  Messages call carries every round as structured `tool_use` and
+  `tool_result` turns.
+- The request's own reminder is in the last user turn the model reads.
+- The default gate requires a consecutive request pair showing the exact
+  reminder disappear at the same system-message position while every durable
+  block stays (historical strings and text blocks are compared without cache
+  hints). Missing or changed wording fails this affected-case gate.
+- `--expect-no-reminder` explicitly selects a negative control: it requires
+  no known reminder and all resume checks, and labels its result
+  `coverage: negative-control`. It cannot establish affected-case acceptance.
+
+### Verified
+
+2026-10-05, macOS arm64, five tool rounds, `claude-fable-5-1` unless noted.
+
+| Client | SDK child CLI | Fix | Lineage of the six requests | Result |
+|---|---|---|---|---|
+| 2.1.289 | 2.1.284 | off | new, continuation, new, new, new, new | FAIL (5 checks) |
+| 2.1.289 | 2.1.284 | on | new, then five continuation | PASS |
+| 2.1.284 | 2.1.289 | on | new, then five continuation | PASS |
+| 2.1.289, `claude-opus-5-5` | 2.1.284 | on | new, then five continuation (no reminder sent) | PASS |
+| 2.1.289, `claude-sonnet-5-5` | 2.1.284 | on | new, then five continuation (no reminder sent) | PASS |
+
+"Fix off" is the same gate with the adapter hook removed, and it reproduces
+the live pattern: the first tool round resumes and every later one replays.
+`src/__tests__/claude-code-system-turn-lineage.test.ts` holds the rule as a
+pure function and `passthrough-early-stop-integration.test.ts` ("one-request
+reminder") holds three requests through the mocked SDK; both fail without the
+hook.
+
+2026-10-08, the reminder alone: `claude-code-system-turn-lineage.test.ts`
+("reminder-only") and `passthrough-early-stop-integration.test.ts`
+("reminder-only system turn", streamed and not) failed before the change. The
+pure test failed with the live diagnosis exactly (`modified-history`, stored
+digest `eff8768460e3…`). The integration test also holds where the reply's
+SDK UUID is recorded. The gate with client 2.1.294 still passed, but it does
+not reach this shape: that client sent the two-block turn on every round, and
+`CLAUDE_CODE_TOTAL_TOKENS_REMINDER=off` in the gate's environment did not
+change that. The real-traffic check is whether `eff8768460e3` replays stop
+once a proxy that saw them runs this build.
+
+The runs above were made on macOS arm64 with clients and SDK child CLIs
+2.1.284 through 2.1.294, by the change's author on the fork it was written
+on; they were not re-run for this branch. Rebased onto current main, the gate
+was run on Linux x86_64 (2026-10-16, SDK child CLI 2.1.301, five tool rounds):
+
+| Client | Model | Fix | Lineage of the six requests | Result |
+|---|---|---|---|---|
+| 2.1.301 | `claude-fable-5-1` | off | new, continuation, new, new, new, new | FAIL (5 checks) |
+| 2.1.301 | `claude-fable-5-1` | on | new, then five continuation | PASS |
+| 2.1.296 | `claude-fable-5-1` | on | new, then five continuation | PASS |
+| 2.1.301 | `claude-opus-5-5` | on | new, then five continuation (no reminder sent) | PASS |
+
+Both clients still append the one-request reminder on Fable. No client sent
+a reminder-only turn in these runs either.
+
+### Not covered
+
+- A subagent of a live session on the real model. The shapes are the client's
+  own, but no Fable call has been made through a proxy with the fix. A live
+  Fable run through this build is owed.
+- A system turn that is nothing but a one-request reminder anywhere but the
+  end of a request. It keeps its place, since resume indexes are by position;
+  the client has only been seen sending it last.
+- The reminder alone through the real client: no gate makes the client send
+  it (see Verified).
+- Sessions stored before either fix. Their lineage has the reminder in it, so
+  their next tool round replays once more and resumes from then on.
+- Windows. Linux was run only against the scripted API (see Verified).
+- A resent reminder-only turn. If a client ever sends a trailing
+  reminder-only turn again in its next request, that turn takes the index
+  where the reply's SDK UUID was recorded, so the UUID map is off by one for
+  undo from then on. No client has been seen doing this.
 
 ## CLI model-version rejection
 
@@ -5932,6 +7843,20 @@ Both response modes must preserve OpenCode-shaped Windows client paths, execute 
 `bun scripts/e2e-client-cwd.mjs --no-cwd-only` sends bare Pi requests without a system prompt in both response modes. It requires a real SDK/model response and checks the observed SDK prompt says the client directory and repository are unknown, without relabeling the proxy workdir as a client `<env>` directory. The model's prose is recorded, not asserted.
 
 Also run the E42 actual OpenCode gate with `--live --extended --separate-proxy-cwd` and the pinned `E2E_OPENCODE_BIN`. The harness isolates the client HOME/PWD as well as XDG state, while the proxy retains its normal Claude authentication. It asserts the client directory from actual request bodies and stable client system prompts before comparing cache reuse. The manually invoked hidden-summary probe runs in a disposable client fork: this checks stripped headers without switching the primary client agent or injecting its tool-catalog update into primary history. A marker assertion rejects any leak into primary requests. This keeps the client project and configured SDK workdir distinct through tool use, restart, undo, fork, compaction and concurrent children. Run all four E41 modes after CWD/session-identity changes.
+
+## Claude Code working directory sent among the messages
+
+**What it proves:** a Claude Code client that sends its `# Environment` block among the messages, not in the system prompt, has its SDK child run in the client's directory and its prompt name that directory. From 2.1.290 the client sends the block as a `system` turn after the first user message for models that take system turns (Opus, Sonnet, Fable), and for Haiku as a `<system-reminder>` block in the run of reminder blocks that opens the first user message. Only that leading run is read, so a reminder-looking block the user types after their own text is ignored.
+
+Offline gate: `bun test src/__tests__/claude-code-adapter.test.ts src/__tests__/claude-code-cwd-note.test.ts src/__tests__/proxy-tool-blocking.test.ts src/__tests__/claude-code-cwd-upgrade.test.ts`. The two `claude-code-request-2.1.290-*.json` fixtures are real requests of that client (`claude -p` against a scripted local endpoint), tools dropped and the temporary path renamed.
+
+Live gate, on the proxy host, with the client in a disposable directory that exists there and `MERIDIAN_WORKDIR` unset:
+
+1. Run the current Claude Code CLI through Meridian once with a model that takes system turns and once with Haiku. Ask it to report `pwd` with its Bash tool.
+2. Require, for both, the SDK child's `cwd` to be the client's directory in the proxy log or query observer, the prompt's `<env>` block to name it, and no "did not declare a working directory" note.
+3. Upgrade check: start a conversation on the previous Meridian build, then continue it on this one. On the first continued turn, require exactly one `session.transcript_locator_changed` log event whose `toProjectDir` is the client's directory, and no `session.resume_retry` events. On the turn after, require a plain resume: no `session.transcript_locator_changed` and no `session.resume_retry`.
+
+Evidence: the source runs were on macOS with Claude CLI 2.1.284–2.1.294 (fixtures captured from 2.1.290). They were not re-run against this build. The live gate above is owed on the current CLI before merge.
 
 ## Polytoken native client loop
 
@@ -6146,6 +8071,107 @@ Final packaged arm64 validation on September 18:
 
 These results supersede the earlier Mac sign-in, notification and handoff gates.
 Windows/Linux desktop runtime evidence remains absent. No release was published.
+
+## Session GC keeps up with the transcripts turns leave
+
+**What it proves:** at its default limits the session GC retires and deletes
+orphaned transcripts faster than parallel runs leave them, so they cannot
+fill the transcript ownership ceiling, and stopping the proxy costs no more
+than it did.
+
+Every managed turn runs on a fork of its conversation's SDK session, so every
+turn leaves one transcript for the GC. One that no mapping pins is retired,
+waits out the grace (`MERIDIAN_SESSION_GC_GRACE_MS`, the session turn's hold
+and a minute: 11 minutes by default) and is then deleted through the Agent
+SDK in a gated child. Sweeps run one at a time, every
+`MERIDIAN_SESSION_GC_INTERVAL_MS` (60 s) **and after every managed fork
+publication or abandonment**, so under load they run back to back.
+- **The backlog is the fix under load.** `MERIDIAN_SESSION_GC_MAX_PENDING`
+  over the grace caps how many transcripts can be retired a minute, however
+  often sweeps run. The fixed 256 allowed about 23 a minute (about 1,400 an
+  hour) against the 1,100–1,700 an hour parallel runs left in the source's
+  live report, with no headroom for bursts. It now defaults to three graces
+  of deletions at the interval's rate, never under 256: 64 × 11 × 3 =
+  **2,112**, about 190 a minute. The ownership ceiling (twice
+  `MERIDIAN_MAX_STORED_SESSIONS` plus the backlog) rises with it,
+  20,256 → 22,112.
+- **The per-sweep cap sets interval and idle cadence.**
+  `MERIDIAN_SESSION_GC_MAX_DELETES` (was 16, now 64) bounds each sweep, not
+  the rate under load. It decides how fast a backlog drains once publications
+  stop and only the interval sweeps: a full 2,112 in about 33 minutes at 64,
+  more than two hours at 16.
+- **Shutdown stays at 16.** Once the proxy is draining, its sweeps, close()'s
+  final one among them, delete at most 16 (or the per-sweep cap when lower).
+- `sessionGcLimits.ts` holds the defaults and resolves the settings. The
+  lifecycle lock, deferral, generation fencing and publication leases are
+  unchanged.
+
+### Run it
+
+```bash
+bun test src/__tests__/session-gc-limits.test.ts src/__tests__/proxy-session-gc-capacity.test.ts
+bun scripts/e2e-session-gc-throughput.mjs                                  # 300 orphans
+DRAINING=1 bun scripts/e2e-session-gc-throughput.mjs                       # a draining proxy's sweep
+ORPHANS=20000 MAX_PENDING=2112 bun scripts/e2e-session-gc-throughput.mjs   # a large lifecycle file
+MAX_DELETES=16 ORPHANS=20000 MAX_PENDING=2112 bun scripts/e2e-session-gc-throughput.mjs   # the old cap
+```
+
+The proxy tests register 300 orphaned transcripts and run one sweep at the
+default limits, and check the per-sweep cap that reaches `runGc` before and
+after the drain, including `startProxyServer`'s `close()`. The gate makes real
+transcript files where the SDK keeps sessions, none pinned; past the first
+300 they are written straight into the lifecycle file. One sweep retires them
+up to the backlog; after a 1-second grace a second sweep deletes as many as it
+may, each through the SDK's `deleteSession` in a gated child. No model calls,
+no accounts.
+
+**Pass criteria** (asserted, non-zero exit on any), at the default 300:
+- The proxy tests: one sweep retires all 300 (main at ca716c36: 255); a
+  draining proxy's sweeps, and close()'s final one, run with a cap of 16.
+- The gate: one sweep deletes 64 transcript files within the sweep's
+  30-second budget (`MERIDIAN_SESSION_GC_RUN_TIMEOUT_MS`); with `DRAINING=1`,
+  16.
+
+**Measured 2026-10-16** on this build, Linux, Bun 1.3.14, Agent SDK 0.2.141,
+a shared 20-core host (load average about 11):
+
+| Live transcripts | Lifecycle file | Deletes per sweep | Deleted | Sweep | Per deletion |
+|---|---|---|---|---|---|
+| 300 | 0.1 MB | 64 | 64 | 11.3–14.1 s | 177–220 ms |
+| 300 | 0.1 MB | 16 (draining) | 16 | 3.5 s | 219 ms |
+| 2,000 | 1.0 MB | 64 | 64 | 19.9 s | 310 ms |
+| 10,000 | 4.8 MB | 64 | 64 | 25.9 s | 405 ms |
+| 20,000 | 9.6 MB | 64 | 49, 51 | 30.5, 30.7 s (budget) | 601–623 ms |
+| 20,000 | 9.6 MB | 16 (old cap) | 16 | 9.8–11.3 s | 613–705 ms |
+| 20,000 | 9.6 MB | 16 (draining) | 16 | 8.7 s | 541 ms |
+
+Each deletion rewrites the whole lifecycle file under its lock (claim,
+executor handshake, settlement), so a deletion costs more as the file grows.
+- **Lock occupancy** is the per-deletion cost times the deletion rate, not a
+  per-minute figure: while sweeps run back to back after publications, a
+  large backlog draining on a 20,000-transcript store can keep the lifecycle
+  lock busy almost continuously. That was already so at 16 a sweep; 64 only
+  shortens the gaps between sweeps on the interval.
+- **Past about 10,000 live transcripts a sweep stops at its 30-second budget**
+  short of 64. The deletion the budget cuts short goes back to retired and is
+  retried; none were left `deleting`. The gate reports FAIL at 20,000 for that
+  reason; it is the measured limit, not a regression against main.
+- **Wasted last claim:** from about 15,000 live transcripts, a sweep that runs
+  into its budget claims one last deletion with almost none left, kills its
+  child, counts it failed and backs it off. That costs three full rewrites of
+  the lifecycle file under the lock and logs `session GC deferred 1 failed
+  deletion(s)` at warn level on every such sweep. Not fixed here; a follow-up
+  can stop claiming once the remaining budget is below one deletion's cost.
+
+**Live evidence owed.** The source runs (macOS, Claude CLI 2.1.284–2.1.294)
+were not re-run against this build. Owed before release, on the affected
+platform with real parallel Claude Code runs through the proxy:
+- `session.gc` log lines and `deleted` tombstones per minute keep pace with the
+  transcripts turns create, over an hour of parallel runs.
+- No `session transcript ownership capacity is full` 503s.
+- Request admission latency on the lifecycle lock while a large backlog
+  drains in back-to-back sweeps.
+- Stop time (`close()`) of a proxy with a large retired backlog.
 
 ## Windows session garbage collection (#895 / #896)
 
@@ -6864,6 +8890,26 @@ This validates macOS text and client tool use, not Windows/Linux runtime behavio
 Model ID, capability and pricing source:
 https://platform.claude.com/docs/en/models/sonnet-5-5/overview .
 
+## OpenAI pricing and Claude-answered GPT ids
+
+Start an isolated proxy (`MERIDIAN_CONFIG_DIR`, `MERIDIAN_SESSION_DIR` in a
+scratch directory, `MERIDIAN_CREDENTIALS_READONLY=1`) and point Codex CLI at
+it with a throwaway `CODEX_HOME` whose `config.toml` sets `model = "gpt-5.5"`
+and the Meridian provider from [docs/agents.md](docs/agents.md). Run
+`codex exec --skip-git-repo-check "Reply with exactly the word: pong"`, then:
+
+- The proxy log shows `adapter=codex model=sonnet`: Claude answered the GPT id.
+- `/telemetry/summary` `costEstimate.byModel["gpt-5.5"].estimatedUsd` is `null`
+  and `unpricedRequestCount` is 1; the request is not valued at GPT rates.
+- `/settings/api/pricing` lists the generated `gpt-*` built-ins.
+- After `PUT /settings/api/pricing/gpt-5.5` the same request is priced at the
+  override.
+
+Verified 2026-09-27 on Linux x64, Codex CLI 0.151.0, Agent SDK 0.2.141: all
+four checks passed (override `3/15` valued the turn at $0.052142, dominated by
+13,887 cache-write tokens). Requests actually served by an OpenAI model need
+the ChatGPT gateway, which is not part of this flow.
+
 ## Scrub plugin headless acceptance
 
 These opt-in harnesses preserve the actual client paths used for the 2026-09-24
@@ -6872,7 +8918,8 @@ from its tarball or the public registry, and pass the absolute path to its
 `dist/index.js` as `E2E_PLUGIN_PATH`. They use isolated config, sessions, ports,
 and project directories and consume Claude Max quota. Keep the generated local
 artifact private because it contains client and proxy logs. For a Nix plugin
-build, point `E2E_PLUGIN_PATH` at the output's `lib/index.js` instead.
+build, point `E2E_PLUGIN_PATH` at the package's `.path`, the output's
+`lib/node_modules/@rynfar/<pname>/dist/index.js`.
 Set `E2E_EXPECT_MERIDIAN_VERSION` for a release gate so the harness asserts
 and reports the exact Meridian package version under test.
 
@@ -7008,15 +9055,8 @@ corrected nested outer/list scrollbars before the final local install. Native
 expand/collapse and service health checks passed; the selected account was not
 changed during live verification. Model calls are not implicated by this layout.
 
-Reproduce the overflow checks without credentials:
-
-```sh
-npm run build --prefix apps/desktop
-node scripts/preview-desktop-tray.mjs
-# Open http://127.0.0.1:4319/review (420 × 640 iframe).
-# In the review page console:
-# document.querySelector('iframe').contentWindow.assertTrayLayout()
-```
+This layout and its `scripts/preview-desktop-tray.mjs` fixture were replaced by
+the React renderer; see *Desktop redesign* below for the current harness.
 
 The fixture uses the actual bundled tray renderer/styles and synthetic account
 metadata. Checks passed in dark/light appearances, with long organization/name
@@ -7044,6 +9084,25 @@ by the owner and is tracked separately from local installation.
 
 ### Mobile account layout and packaged favicon
 
+For the opt-in hostname contract (#1259, source #1233), run
+`E2E_BASELINE_ROOT=<unchanged tree> bun scripts/e2e-hostname-header.mjs` and open
+`http://127.0.0.1:42233/fixture/frame?width=375&path=/settings` in the native
+collaborative browser. Evaluate `scripts/e2e-hostname-header-browser.js` inside
+the owned frame at 320/375/414/768/1280px. Require real settings persistence,
+one pending save at a time, an older enabled health response unable to restore
+a disabled label, failed-poll label removal, full-name tooltips, clipped long
+labels, intact update notices and no added page overflow against the measured
+same-width baseline (retain strict header/hostname bounds). Repeat on
+`path=/fixture/provider` for standalone Antigravity's shared header, and use
+`path=/fixture/before/settings` for baseline visual comparison. The fixture
+uses actual pages, HTTP routes and settings I/O with isolated configuration;
+auth/account probes and the long/IP stress labels are controlled explicitly,
+and SDK/model requests are forbidden. Preserve browser output and before/after
+media in the durable review record. No model generation is implicated by this
+header/settings/health feature. The isolated HTTP suite
+`bun test src/__tests__/header-settings-routes.test.ts` additionally pins
+API-key/Origin/TLS-termination, invalid/reset and delayed-probe privacy cases.
+
 Use `scripts/e2e-mobile-layout.mjs` with `E2E_BASELINE_ROOT` pointing at unchanged
 main. Open its synthetic fixture URL in the collaborative browser and evaluate
 `scripts/e2e-mobile-layout-browser.js`. The real DOM matrix asserts baseline
@@ -7067,6 +9126,98 @@ reported URL in the collaborative browser, and evaluate the full expression in
 `scripts/e2e-profile-find-browser.js`. Require PASS for the mobile/desktop matrix,
 anchor/header growth, polling/focus, filter/reorder and no-routing-mutation
 controls. See `docs/maintenance/evidence/1200-profile-find.md` for evidence limits.
+
+## Desktop redesign (2026-10-28)
+
+The window and menu-bar panel are React (`apps/desktop/src/ui`). The preview
+harness renders the real production bundles under the production CSP in
+Chromium, with a stub `window.meridian` fed from a snapshot of a real
+Meridian's HTTP responses — no Electron, credentials or model calls:
+
+```sh
+npm run build --prefix apps/desktop
+# Snapshot dir: GET bodies of /health, /v1/usage/quota/all, /telemetry/requests?limit=500,
+# /telemetry/summary, /telemetry/logs, /profiles/list, /plugins/list, /settings/api/features,
+# /telemetry/routes, /telemetry/retention, /providers/status and /settings/api/<section>
+# saved as health.json, quota.json, requests.json, …, settings-<section>.json.
+# It holds account details: keep it and the output outside the repository.
+bun apps/desktop/scripts/preview/fixtures.ts <snapshot-dir> <preview-dir>
+python3 apps/desktop/scripts/preview/shoot.py <preview-dir> <screenshot-dir>
+```
+
+`shoot.py` screenshots every screen in light and dark (ok data, the estimated
+timeseries fallback, stopped, unauthorized, loading, partial — one read
+failing while `/health` answers — and switched, where the selection differs
+from the account that served the latest request) plus the tray, and
+exits 1 on any console error, page error or CSP violation.
+
+**Verified 2026-10-28** (maintainer, macOS arm64, Electron 44.3.0): the built
+app was launched with an isolated `--user-data-dir` against the owner's
+launchd Meridian 1.86.0 on 127.0.0.1:3456 and driven over local debugging
+ports. It detected the service from the loaded launchd job (plist outside
+`~/Library/LaunchAgents`) and attached without starting its own copy; every
+screen rendered real traffic (500 requests, 97% of prompt tokens from cache)
+with zero console or CSP problems; the estimated-history fallback showed for
+1.86.0; ⌘1–⌘6 switched screens; the View menu bound ⌘R to *Refresh data*
+(clicking it advanced `lastChecked` without reloading the page) and ⇧⌘R to
+*Reload window*. The installed app's `desktop.json` hash was unchanged and no
+process outlived the run. `/telemetry/timeseries` was covered by HTTP tests
+only, since that service predates it.
+
+**Post-merge review follow-up, verified 2026-10-29** (maintainer, macOS arm64,
+Electron 44.3.0): the fixes from two adversarial post-merge reviews were
+launched the same way (isolated `--user-data-dir`, read-only GETs only) against
+the owner's launchd Meridian 1.86.0 on 127.0.0.1:3456. Detection attached to
+the launchd job without starting a managed copy (nothing listened on :3489);
+the connection read `ok` with 500 requests, no data errors and no API key
+sent; Today, Traffic, Cache and Accounts rendered real traffic with zero
+console or CSP problems; Traffic showed the retention line ("3,507 requests
+in SQLite · 7d retention · …"); Today and Cache said the history is estimated
+for 1.86.0; the explicit *Refresh* action advanced `lastChecked`. The installed
+app's `desktop.json` hash was unchanged and no process outlived the run. The
+saved-key binding, failed-read states, partial history, benched accounts and
+DST slots are covered by HTTP tests against in-test services and by the preview
+harness's `partial` fixture (one read failing while `/health` answers); none of
+them can be produced on the owner's service without changing it.
+
+**Active account on Accounts, verified 2026-10-30** (same setup, read-only):
+on the owner's service (routing `active`) exactly one card carried the accent
+ring and "Serving now" — `personal`, the selected account — with "Active" in
+its action slot and "Routing active · serving personal" in the header; no
+mismatch note, since `personal` also served the latest request; zero console
+problems. The mismatch notes ("Latest request went to …" / "Served the latest
+request · … is selected") are covered by model tests and the preview harness's
+`switched` fixture, since producing one live would mean switching the owner's
+account.
+
+**Installed from main, 2026-10-30** (maintainer, macOS arm64, Electron 44.3.0):
+`1.87.0-local.2` was built from `5de4cf3ec` (#1473) with the release workflow's
+electron-builder command. It is signed `Developer ID Application: Trevor Walker
+(ZCL6PL2MJJ)` with the hardened runtime and is not notarized: the CI notarization
+key returns 401. `codesign --verify --deep --strict` passed; `spctl -a -vv`
+rejected it as `Unnotarized Developer ID`. It replaced `1.87.0-local.1` in
+`/Applications` and was relaunched normally (launchd parent, no debugging port).
+A shell that sets `ELECTRON_RUN_AS_NODE=1`, as Electron-hosted terminals do,
+passes it through `open`, and the app then exits at once as Node; launch from
+Finder or with a clean environment. Checks were read-only against the owner's
+launchd Meridian 1.86.0 on 127.0.0.1:3456, with the UI read from an isolated
+copy seeded with the same `desktop.json`:
+
+1. The installed app kept its settings (`desktop.json` hash unchanged), held
+   only connections to :3456 and started no child; nothing listened on :3489.
+   The copy attached to the launchd job and read `ok` with 500 requests and no
+   data errors.
+2. On Accounts exactly one Claude card carried the ring, "Serving now" and
+   "Active" — `personal`, the selected account — and the header read "Routing
+   active · serving personal".
+3. Key binding: not applicable; `desktop.json` holds no saved key.
+4. Today, Traffic, Cache and Accounts rendered real data with zero console
+   problems; Traffic showed the retention line; Today and Cache said the
+   history is estimated; ⌘R advanced `lastChecked`.
+5. Not verified: the service is still 1.86.0 (`/telemetry/timeseries` answers
+   404), so the server timeseries and its 24h/7d re-read remain outstanding.
+6. Afterwards only the installed app was running, and the service answered
+   `/health` with 200 under the same process.
 
 ## SDK ping idle regression (#1177)
 
@@ -7115,6 +9266,70 @@ return. Both aliases deliberately share a grant, so this is lifecycle proof.
 Run all four E41 modes for affected session/history/cache continuity as well.
 Production pruning is opt-in through `MERIDIAN_SESSION_PROFILE_COPY_PRUNE=1`.
 
+### Stale account copy after a move (source E85)
+
+**What it proves:** a conversation that comes back to an account after taking
+turns on another is not resumed from the copy it left there. That copy ends
+where the conversation was when it left; resumed, it would be sent the turns
+taken elsewhere as a delta of the user's side only, and the model would answer
+without the replies it gave on the other account. When another account's copy,
+used since, holds more of the raw client history, the turn is replayed instead
+and the request log shows `diverged=moved-on-elsewhere`. The account's own copy
+still resumes when nothing elsewhere holds more, as after a rewind to a point
+it holds.
+
+Offline, mocked SDK (no model calls):
+
+```bash
+bun test src/__tests__/account-return-trip.test.ts src/__tests__/session-copy-held.test.ts
+```
+
+`account-return-trip.test.ts` runs a turn on `work`, two on `backup` and one
+back on `work`, keyed by `x-opencode-session` and, for ForgeCode, by
+fingerprint: the way back is a full replay holding both `backup` answers. A
+control removes `backup`'s mapping first: `work` then resumes its stale copy
+and the `backup` answers are missing from what the model is sent. With the
+guard's `if` disabled, the keyed and fingerprint trips fail the same way.
+
+Live procedure, two owned profiles `<profile-a>` and `<profile-b>`, `active`
+routing:
+
+1. In a new client conversation, turn 1 on `<profile-a>`. Switch to
+   `<profile-b>`; turns 2 and 3, asking the model to state a random token in
+   each answer.
+2. Switch back to `<profile-a>`; turn 4 asks for both tokens.
+3. Pass: turn 4's request line shows `profile=<profile-a>`, `lineage=new` and
+   `diverged=moved-on-elsewhere`, one SDK query, and the answer gives both
+   tokens. Turn 3 (still on `<profile-b>`) shows `lineage=continuation`.
+4. Rewind control, as its own conversation: steps 1-3 above replace
+   `<profile-a>`'s copy with the replay, so the copy this control keeps no
+   longer exists there and an edit would test undo on the replayed session
+   (`lineage=undo`). Start a second new conversation: turn 1 on `<profile-a>`,
+   turns 2 and 3 on `<profile-b>`, switch back to `<profile-a>`, and make the
+   first request there an edit of turn 2's question in the client. Pass: the
+   request resumes `<profile-a>`'s original session from turn 1
+   (`lineage=continuation`, same session id as turn 1), with no
+   `moved-on-elsewhere`.
+5. Repeat steps 1-3 with a client that sends no session key (ForgeCode or a
+   headerless Pi) to cover the fingerprint lookup.
+
+**Limit:** the guard depends on the other account's newer mapping being present.
+If that mapping is explicitly evicted (as the offline control does), the stale
+resume comes back. A shared-store read failure rejects the request before SDK
+execution; it must not be treated as a missing copy. Pruning
+(`MERIDIAN_SESSION_PROFILE_COPY_PRUNE`) and expiry remove
+the older copy, which is the stale one, first, so they lead to a replay rather
+than a stale resume. Do not use eviction, pruning or expiry as a pass path in
+the steps above.
+
+**Evidence status:** the source author's runs (macOS, Claude CLI
+2.1.284–2.1.294) exercised this guard together with a transcript carry that is
+not part of this build; they were not re-run against this build and do not
+stand in for it. Owed before release: steps 1-5 on Linux with the affected
+client (OpenCode with the Meridian plugin for the keyed path; ForgeCode or Pi
+for the fingerprint path), the actual model and Claude CLI version in use,
+recording request lines and the turn-4 answer.
+
 ### Asynchronous SDK launch gate (#1221)
 
 After build, run `scripts/e2e-sdk-gate-client.mjs` with
@@ -7125,3 +9340,435 @@ runs. Require liveness answers during those holds, a random tool receipt and
 same-session recall, actual served-model confirmation and zero client exits.
 The direct gate regression additionally requires bounded join and eventual
 sensitive-file cleanup if disk publication remains stuck after child exit.
+
+## Operator-managed Claude executable selection
+
+For cold-start probe timing that preserves executable preference and the
+override/package contract, run the actual native version gate:
+
+```sh
+bun scripts/e2e-claude-version-cold-start.mjs \
+  --baseline-models /absolute/unchanged-main/src/proxy/models.ts \
+  --fixed-models src/proxy/models.ts \
+  --claude /absolute/installed/claude --output /absolute/owned/evidence
+```
+
+This macOS gate compares fresh async and sync resolvers with a controlled delay
+before the real installed `claude --version`, plus fast and nonzero-exit
+controls. Each Bun process receives its fixture PATH before startup. The
+baseline and relative imports must come from unchanged main with the same
+lockfile-installed dependencies available. Use a new output directory per run
+so earlier logs and invocation markers remain intact. It makes no auth, SDK, client or
+model request. Record the exact native version and retained first failures;
+the controlled delay does not reproduce natural memory pressure or prove
+Linux/Windows behavior. See [#1286 timing evidence](docs/maintenance/evidence/1286-claude-cold-start.md).
+
+For changes to installation preference, explicit overrides or package/version
+compatibility, run the actual Linux OpenCode consumer gate in
+`scripts/e2e-claude-path-opencode.mjs`. Pin OpenCode 1.18.34,
+opencode-with-claude 1.10.1 and SDK 0.2.141. Compare a cached Claude 2.1.268
+package with a healthy mise-managed 2.1.288 using actual Opus 5.5. Require the
+baseline version refusal, fixed exact output receipt, native model, identical
+health/SDK executable, intended credential directory, completed SDK iterators
+and zero owned residual processes. Retain explicit override and missing/broken
+PATH controls with a model the fallback CLI supports.
+
+The wrapper observes the real SDK, and only the owned consumer dependency is
+replaced. It does not rewrite provider output or inspect SDK persistence. See
+[versions, commands, causal failures and limits](docs/maintenance/evidence/1246-claude-path-resolution.md).
+
+## Claude Code executable setting
+
+For changes to Settings, Claude Code Executable (`/settings/api/claude-executable`)
+or to how a turn picks its executable, build and run
+`scripts/e2e-claude-executable-setting.mjs` with `E2E_PROFILE_CLAUDE_DIR`
+(read-only credentials) and optional `E2E_SYSTEM_CLAUDE`/`E2E_CUSTOM_CLAUDE`.
+It starts the built Node server once and sends real turns on system, bundled
+and custom, switching through the settings API without a restart, then switches
+while a streaming turn is still answering. Require every exact receipt, procfs
+attribution of each turn's Claude Code process to the chosen executable only,
+matching `/health` and settings state, a 400 for an unusable custom path, the
+in-flight turn finishing on its original executable, the next turn on the new
+one, and zero residual processes. The turns carry no client headers, so this is
+HTTP evidence for logic every adapter shares, not an OpenCode-flow proof. Render
+the settings card at phone and desktop widths when it changes. See
+[the evidence record](docs/maintenance/evidence/claude-executable-setting.md).
+
+The actual OpenCode V1 arm runs the same assertions with
+`E2E_CLIENT=opencode`, an absolute `E2E_OPENCODE_BIN`, the pinned
+`E2E_OPENCODE_VERSION`, and an independently installed server scrub plugin at
+`E2E_PLUGIN_PATH` (optionally assert `E2E_PLUGIN_VERSION`). It runs the tested
+CLI's `setup --v1`, verifies the effective configuration contains exactly one
+matching built plugin and provider relay, then checks valid plugin-generated
+signed session/agent headers before forwarding to the SDK. It uses one actual
+OpenCode server and saved session, requires completed assistant state through
+OpenCode's public session API plus streamed `message_stop`, and joins every
+client command, server and captured pipe. It does not manufacture client headers
+or inspect private SDK transcripts. Both arms borrow only a private credential
+snapshot, retain the account's native HOME, and leave the operator profile alone.
+See [the corrected before/after proof and limits](docs/maintenance/evidence/claude-executable-selection-review-20261008.md).
+
+## Antigravity catalogs above 128 client tools
+
+For catalog-validation changes, run `scripts/e2e-antigravity-tool-catalog.mjs`
+with actual OpenCode 1.18.30, official agy 1.5.13 and
+`gemini-3.8-flash-high` (the gate was not re-run for the 1.5.5 or 1.5.13 gate moves; its
+macOS agy 1.2.7 run remains the recorded evidence). Two real stdio MCP servers must advertise 129 or 256
+fixture tools to the client. Require the complete client catalog, a tail tool
+beyond index 127, exactly one target invocation, a tool-only random receipt in
+actual frontend output and the returned client tool result in the next request.
+Both client MCP processes must exit, and backend shutdown must join. Preserve
+invalid-name, duplicate-name and malformed-schema HTTP 400 controls beyond the
+former limit. `E2E_EXPECT_TOOL_LIMIT=1` targets an unchanged baseline;
+`E2E_SERVER_MODULE` selects a built baseline or independently installed package.
+See [versioned proof and limits](docs/maintenance/evidence/1238-antigravity-tool-catalog.md).
+
+## Browser account login (#792)
+
+Run `bun scripts/e2e-profile-login-live.mjs`, open its loopback `/profiles`
+page, and complete **Add a profile** with a real Claude account. Keep the
+returned code in the page, never in command arguments, logs or the evidence
+record. The harness uses isolated Meridian/session/credential directories
+and intentionally starts the HTTP application without the host default
+credential-refresh scheduler. After building, run `E2E_PROFILE_CLAUDE_DIR=<published directory>
+E2E_PLUGIN_PATH=<independent installed scrub entrypoint> bun
+scripts/e2e-profile-login-client.mjs` to verify the new account through an
+actual headless client, then
+re-authenticate that account from its card. A synthetic grant does not satisfy
+this live gate.
+
+Independent regressions require no live account:
+
+- `bun scripts/e2e-profile-native-store.mjs`: synthetic-grant round trip through
+  actual macOS Keychain or Linux credential-file storage; cleans its own item.
+- Build `src/proxy/profileCli.ts` for Node, set `E2E_PROFILE_CLI_BUNDLE` to that
+  bundle, then run `node scripts/e2e-profile-creation-concurrent.mjs`. Repeat
+  with `E2E_PROFILE_RACE_MODE=same`. Two independent processes must preserve
+  both distinct accounts, and only one may create a shared name.
+- Build `src/proxy/tokenRefresh.ts` for Node, set
+  `E2E_CREDENTIAL_STORE_BUNDLE` to that bundle, then run
+  `node scripts/e2e-keychain-write-log.mjs`. The controlled failed command must
+  report failure without logging its synthetic password arguments.
+- `bun scripts/e2e-profile-login-page.mjs` serves the actual profile page with
+  synthetic API replies for browser inspection, including valid IDs
+  `__proto__` and `constructor`. `E2E_PAGE_ROOT` selects an older source tree
+  for the before control. This fixture is not OAuth or live-model evidence.
+
+Profile add/remove/rename writers now share `profiles.json.lock` and atomically
+publish mode-0600 snapshots. An interrupted writer leaves its lock in place:
+stop every writer before manually removing that specific lock. Never recover
+it solely because it is old; an active slow writer still owns its snapshot.
+
+For owned existing-account re-authentication through native Node ingress, build
+first, then run `E2E_EXISTING_ROOT=<owned fixture> E2E_PROFILE_ID=<owned id>
+E2E_PORT=<unused port> node scripts/e2e-profile-login-node-live.mjs`. Open its
+Profiles page and authorize in the browser. Run the native-grant harness with
+the same root/id and `E2E_GRANT_ACTION=capture` before authorization, then
+`E2E_GRANT_ACTION=verify` afterward. The mode-0600 before control is private;
+never attach it or OAuth URLs/codes. Require unchanged profile mapping, changed
+native grants and future expiry, then the actual OpenCode client/resume gate.
+`node scripts/e2e-profile-login-header-limit.mjs` separately exercises the
+public factory with 20 KiB synthetic cookies and a refused 40 KiB control;
+`E2E_EXPECT_HEADER_OVERFLOW=1 E2E_SERVER_MODULE=<baseline bundle>` repeats
+the failure control. No grant/model call is involved in that header probe.
+
+## Responsive contained/wide pages
+
+For layout changes, run `bun scripts/e2e-page-layout-http.mjs` for actual
+settings I/O, instance-key refusal, defaults/invalid/null-reset controls and
+all main/standalone provider HTML stamping. Run
+`bun scripts/e2e-page-layout-live.mjs` for the native browser with 14 owned
+synthetic profiles; it explicitly isolates auth/native-store boundaries and
+forbids model requests. Its `/fixture/frame?width=2560&path=/profiles` supplies
+an exact CSS viewport when outer preview resizing is unavailable. Select wide
+and evaluate `scripts/e2e-page-layout-browser.js` in that frame for actual
+reorder/search/anchor/switch HTTP flows. Test home/Profiles at 375/1280/1920/2560
+and retain a contained comparison. Phone controls use
+`e2e-mobile-header-pricing-tiles.mjs` with an unchanged E2E_BASELINE_ROOT and
+its browser probe at 320/375/414/768/1280; require intact warnings/updates,
+uncut pricing values, no new overflow, reversible provenance fitting and
+unchanged desktop geometry. These UI gates do not require SDK/model generation.
+
+## Identical transcript locator publication (#1303)
+
+Run `bun scripts/e2e-session-locator-noop.ts` with actual Bun 1.4.2 on Linux
+`/dev/shm` tmpfs. The script invokes the production session store with synthetic
+metadata only, without model, SDK, HTTP or credential calls. Use the pinned,
+network-disabled Docker command and owned machine-id from
+[the native before/after proof](docs/maintenance/evidence/1303-transcript-locator-noop.md).
+At 100 and 900 retained sessions, five identical attachments must return the
+existing generation and preserve bytes plus inode/mtime/ctime, with zero store
+replacement payload. Twenty genuine mutations must still publish in each
+fixture. Copy the identical harness into an exact unchanged-main archive to
+reproduce the failing assertion; retain both measured arms, not merely a green
+exit. Run the ordinary/priority/locking/mutation-loop-lag suites and full local
+gates too. This does not change genuine-mutation write volume, eliminate lock
+maintenance, measure SSD writes or approve the held storage migration.
+
+## Proposed SQLite migration retirement review
+
+For #1243, use `scripts/e2e-session-store-retirement-review.mjs` with explicit
+E2E_STORE_DATABASE_MODULE and exact E2E_SOURCE_SHA for the reviewed source.
+Default mode asserts that an older writer's unimported atomic replacement
+stays active. E2E_EXPECT_RETIREMENT_RACE=1 records the defective source control
+as REPRODUCED_UNSAFE_RETIREMENT; its zero exit is not acceptance of a fix.
+See docs/maintenance/evidence/1243-migration-retirement-review.md for the real
+filesystem boundary and outstanding migration/parent gates.
+
+## Profile credential metadata isolation
+
+Run `bun scripts/e2e-profile-credential-isolation.mjs` for actual HTTP + CLI
+auth-status + owned native Keychain/file data, with SDK/model requests fenced.
+`E2E_SOURCE_ROOT=<unchanged tree> E2E_SOURCE_SHA=<exact head>
+E2E_EXPECT_METADATA_LEAK=1` repeats the defective native-metadata control.
+API profiles must make zero stored-OAuth metadata reads and stay governed by
+their own auth status. A synthetic API key recognition is not inference-key
+validation. The separately isolated HTTP regression file checks supplied setup
+tokens and preserves stored subscription plan, renewal and missing-token rules.
+See [bounded proof](docs/maintenance/evidence/1257-profile-credential-isolation.md).
+
+# Packaged SQLite bookkeeping gate
+
+Bookkeeping uses the runtime's built-in SQLite, and qualification requires the
+upstream WAL-reset fix on every writer/checkpointer. Record the actual engine
+version/source ID alongside Node/Bun and platform. Node 22.22.3 exposes SQLite
+3.51.3; the installed package gates must use a qualified runtime. Unpatched
+engines must refuse before a persistent native main/guard open, without fallback.
+
+The Linux unit-test job pins Bun 1.4.3 (SQLite 3.53.4). Bun 1.3.11 embeds
+SQLite 3.51.2 on Linux and must fail this gate. A custom library cannot replace
+Linux Bun's statically linked engine; macOS selection below is platform specific.
+
+On macOS, Bun normally loads Apple's SQLite. For source/unit checks on a host
+whose OS library is older, explicitly select an installed patched shared library:
+`MERIDIAN_TEST_SQLITE_LIBRARY=/absolute/path/to/patched/libsqlite3.dylib npm test`.
+The test-only preload uses Bun's public `Database.setCustomSQLite()` before any
+test database and passes the selection to owned Bun test actors. Record the
+library hash and actual source ID. Product code never selects a global library;
+stock Node package tests independently exercise its bundled engine. The custom
+test selection is not proof that the host's default Bun engine is qualified.
+
+For a SQLite candidate, build and pack the final tree, then install both artifacts
+through the canonical smoke (Node 22):
+
+```sh
+npm run build
+npm pack --json
+node scripts/e2e-session-bookkeeping-packaged.mjs \
+  --package ./rynfar-meridian-<candidate>.tgz \
+  --baseline-package /path/to/independently-built-json-baseline.tgz
+node scripts/e2e-libsql-package.mjs ./rynfar-meridian-<candidate>.tgz
+```
+
+The bookkeeping smoke imports no `src/` modules: independently installed packages
+serve seeded context usage over HTTP, two Node processes share one SQLite
+directory, live owners refuse export, one owner's close preserves the other,
+restart retains mappings, explicit export restores a JSON baseline read, and a
+fresh directory initializes without migration. The baseline tarball is explicit
+because registry 1.78.0 has the known bundled-libsql import defect; a failed old
+import is not a successful rollback test.
+
+The smoke uses an explicit nonsecret API profile pointed at loopback, plus a
+private native config directory. This makes the health assertions independent
+of an operator login; an unauthenticated Claude profile correctly reports 503
+even when storage works. No model request is made. Normal stop and failure
+cleanup join each original child exit/close and both captured pipes before
+removing the temporary package installs and state. Missing custody fails the
+gate and retains that fixture for diagnosis.
+
+This gate exercises storage and server integration, **not** real model/SDK turns.
+It does not replace the affected-flow chain/parallel, stream/non-stream, resume,
+Linux admission or deletion-child platform scenarios in this guide. Run the same final
+package smoke on Linux before claiming Linux delivery. Node/OS/architecture,
+artifact digests, baseline identity and exit codes belong in the durable evidence.
+
+The old-writer compatibility suite also accepts an optional pre-SQLite package:
+`BOOKKEEPING_COMPAT_TARBALL=/path/to/package.tgz bun test src/__tests__/bookkeeping-old-artifacts.test.ts`.
+It supplements the published baseline with the same writer/gate assertions;
+an unavailable optional artifact is reported explicitly, not counted as a pass.
+
+## Home Manager service environment rendering
+
+For the opt-in `unsetEnvironment` configuration, run native Nix with the existing
+lock: `nix build --no-link --no-update-lock-file .#checks.x86_64-linux.home`.
+This uses the real locked Home Manager renderer and asserts default omission,
+repeated removal directives, explicit config/login directories, disabled-service
+omission and invalid-name rejection. The check is Linux-only: verify the Darwin
+check set with `nix eval --no-update-lock-file --json .#checks.aarch64-darwin
+--apply 'checks: builtins.attrNames checks'` and require an empty array.
+[Before/after proof and platform limits](docs/maintenance/evidence/home-manager-isolation-1305.md)
+retain the native failed-before missing-service assertion and the corrected build.
+No model/credential flow is implicated by this generated-unit-only change.
+
+
+## Haiku 5.5 release gate
+
+The [bounded preparation/evidence](docs/maintenance/evidence/haiku55-support.md)
+separates native wire compatibility from actual model/client acceptance.
+
+`bun scripts/e2e-haiku55-native-compat.mjs` runs actual CLI/SDK under a localhost-only
+macOS sandbox, using production option/pin helpers and scripted Anthropic replies.
+Set `E2E_MERIDIAN_ROOT` for the exact before tree and `E2E_NATIVE_BIN` for the same
+qualified CLI. It proves default/legacy pins, native adaptive conversion, pre-spawn
+refusal of unsupported explicit controls, public materialization and physical joins.
+**Not a real model, production HTTP or coding-client acceptance gate.**
+
+The actual gate requires native Node (not Bun) and an authorized private, supported
+access-only profile. Never include the profile in artifacts:
+
+```sh
+E2E_ALLOW_LIVE_MODEL=1 E2E_LIVE_PROFILE_FILE=/private/owned-profile.json \
+E2E_PI_PACKAGE=/absolute/actual/pi-package E2E_NATIVE_BIN=/absolute/qualified/claude \
+E2E_MERIDIAN_ROOT=/absolute/built-or-fresh-installed-package \
+node scripts/e2e-haiku55-pi-live.mjs
+```
+
+Require actual Pi read execution and model receipt read-back, HTTP catalog/pin data,
+public SDK history naming Haiku 5.5 (not a client-model echo), and original production
+SDK gate plus both pipe closures. Preserve fixtures/grants when custody is unknown.
+The corrected Node harness now qualifies the recorded Darwin ARM64 / Node 24.20.0 /
+Pi 1.1.0 / CLI 2.1.296 / SDK 0.2.141 tuple through both source-built and independently
+npm-pack-installed Meridian. Its documented Pi/profile headers, one real owned
+read, exact receipt, two HTTP 200s, per-session native Haiku 5.5 history and all
+original process/both-pipe joins are in [the actual-flow record](docs/maintenance/evidence/haiku55-live-20261011/README.md).
+The earlier Bun refusal/vacuous cleanup and missing-header Node run remain negative;
+new success does not clear their historical custody. Do not retry a blocked
+account, change accounts, refresh owner credentials or enable paid usage without
+authorization. Repeat the successful flow from the published registry artifact
+before claiming a completed release. Nix Linux installed-native credentialless
+qualification is separate. The macOS Nix build now runs the same installed HTTP,
+SDK/native, thinking/pin and cleanup assertions through
+`scripts/e2e-haiku55-nix-darwin.sh`, on a disposable credentialless runner with isolated config and a dummy
+loopback API profile. macOS sandbox-exec prevents production setuid `/bin/ps`
+identity probes, so this platform does not claim an OS-wide network fence. CI uploads `haiku55-nix-darwin-runtime`; require its actual passing
+report before claiming the macOS runtime gap is closed. This scripted API gate
+proves installed compatibility, not real provider inference. To reproduce after
+`nix build .#meridian`, set `E2E_NIX_OUT` to the resolved `result` path and
+`E2E_OUTPUT_DIR` to a fresh absolute directory, then run the shell harness.
+
+## Credentialless telemetry contention (#1328)
+
+`scripts/e2e-telemetry-busy.mjs` runs the actual CLI/SDK denial path with isolated state in a Linux namespace containing only loopback. Supply a valid task-owned machine-id, locked dependencies, Node 22.22.3 and Bun 1.3.11. It refuses non-loopback networking. Run `bun scripts/e2e-telemetry-busy.mjs "$PWD" /evidence`; retain its JSON and child logs. Both ordinary requests must yield 401 and produce two rows. During six further 401 requests a real second process holds SQLite writes for 400 ms with 100 ms gaps. Require six new rows after holder release and joined server shutdown. The unchanged main baseline loses rows; the correction preserves six. Source and escrow hashes, failed controls and scope are in [the durable review](docs/maintenance/evidence/1328-telemetry-busy.md).
+
+This verifies transient contention for error-request storage without outbound model access. It does not assert successful-model or actual OpenCode-client behavior, physical-host latency, or lossless writes during held/starving locks. The 1,000 ms synchronous wait applies to each write, including diagnostic logs, and can add across writes while blocking the event loop.
+
+## Historical image read-back amplification (#1310)
+
+`node scripts/e2e-pi-historical-image-dedup.mjs` runs actual Pi sessions against
+an installed package. It requires `E2E_ALLOW_LIVE_MODEL=1`, a private access-only
+`E2E_LIVE_PROFILE_FILE`, absolute `E2E_PI_PACKAGE`, `E2E_NATIVE_BIN`,
+`E2E_MERIDIAN_ROOT`, and the independently installed Pi scrub `E2E_PLUGIN_PATH`
+(with optional `E2E_SCRUB_VERSION`). Missing prerequisites fail before inference.
+Use the same gate with `E2E_EXPECT=baseline` to require duplication on the second
+fresh replay, and the default candidate mode for three cycles plus current media.
+
+The actual Pi read tool returns an owned same-byte image; client history from that
+real read is loaded through Pi's public SessionManager into a fresh session.
+Supported SDK history must contain one historical image per replay, unchanged
+current-image media, and exact Opus 5.5 model metadata. This qualifies read-back
+feedback without exploring private SDK attachment files. The model's prose is not
+an assertion. Retain before/after reports and join original processes/pipes before
+deleting temporary grants. This gate supplements E41 and E65; it does not claim
+the reporter's unspecified Pi/model/OS environment or a release is verified.
+
+## Native Sonnet context past 200k (#1212)
+
+`scripts/e2e-sonnet-native-context.mjs` runs actual OpenCode 2.0.16 with the
+installed Meridian V2 plugin against a built Meridian and real Sonnet 5.5. It
+needs `E2E_OPENCODE_BIN`, the independently installed OpenCode scrub as
+`E2E_PLUGIN_PATH`, and `E2E_MERIDIAN_ROOT` pointing at a tree with `dist/`.
+
+Two attached archives grow one conversation past 200k tokens. The proxy is then
+replaced by a fresh one with an empty session store, so the third turn is a full
+replay. The client config carries no window for the model, so it can only come
+from the plugin's discovery of `/v1/models`. Run it against unchanged `main` and against
+the change: `main` must fail the advertised-window check and either compact in
+the client or trim the replay, while the change passes every check, including
+more than 200k input tokens reaching the model on the replayed turn.
+
+Assertions are on requests, headers, the diagnostic log and token counts, never
+on the model's wording. One run costs roughly 700k Sonnet input tokens.
+`E2E_FILL_CHARS` set small rehearses the wiring cheaply; the token check then
+cannot pass. This gate covers the OpenCode V2 catalog and replay paths for the
+canonical Sonnet pin. It does not cover Sonnet 4.x `sonnet[1m]` billing or other
+clients.
+
+## Per-call tool results on `/v1/responses` (#1201)
+
+`bun scripts/e2e-responses-per-call-results.mjs` asks a real model for two tool
+calls in one response, then answers the batch three ways on separate
+conversations: grouped (control), one call/output pair per call, and per call
+with an output missing. The control and the per-call order must resume the
+checkpoint; the incomplete history must not. Unchanged `main` before #1201 fails
+the per-call check. Assertions are on the resume flag and HTTP status only. Run
+before releases touching the passthrough checkpoint matcher.
+
+## Digest turn on a lifted passthrough budget (#1367)
+
+`bun scripts/e2e-deferred-digest-turn.mjs [--stream]` drives the real SDK and
+CLI through `startProxyServer` with an `api` profile pointed at a local fixture,
+so no subscription or model is involved. The request carries one `defer_loading`
+tool, which lifts the one-turn cap to 4. The fixture answers the first model
+request with a client `tool_use` and any later one with text; each kind of
+request reports its own digit of input usage.
+
+It asserts that the client receives exactly the forwarded `tool_use` with
+`stop_reason: "tool_use"`, that the CLI sends no model request after the
+forwarded batch, that neither the response nor `/telemetry/requests` counts a
+digest turn, and that the follow-up resumes the same SDK session at the tool
+checkpoint with the client's real `tool_result` and without the denial. Run it
+before any release touching `maxTurns`, the PreToolUse deny hook, or the
+early-stop checkpoint. It does not exercise ToolSearch discovery itself, and it
+proves the CLI's turn accounting, not a live model's behaviour.
+
+### Live digest-turn gate (#1370)
+
+`bun scripts/e2e-deferred-digest-turn-live.mjs` is the same hand-off against
+the real subscription and a real model (`E2E_MODEL`, default
+`claude-opus-5-5`). It counts model requests from the distinct message ids the
+SDK reports. Per transport it runs a control with one ordinary tool, which must
+cost one model request on any build, and a hand-off with a `defer_loading`
+tool, which must also cost one. The deferred hand-off is then answered with a
+tool result holding a fresh nonce: the follow-up must resume the same SDK
+session at its checkpoint and return the nonce. `--expect-digest` inverts the
+deferred count for a build without the fix. Unchanged `main` before #1370 made
+three model requests per deferred hand-off. Costs a few cents of real tokens.
+
+## ToolSearch under the client prefix
+
+`bun scripts/e2e-prefixed-toolsearch.mjs [--stream]` drives the real SDK and
+CLI through `startProxyServer` with an `api` profile pointed at a local fixture,
+so no subscription or model is involved. The request defers one tool. The
+fixture model first calls the search tool under the client prefix
+(`mcp__oc__ToolSearch`), as a live Haiku 5.5 did through Pi; after the CLI
+refuses that name it calls the real `ToolSearch`, then the loaded tool.
+
+It asserts that the client receives exactly the loaded tool's call with
+`stop_reason: "tool_use"` and no `ToolSearch` call under any name, and that the
+model reached the real search and the tool inside one client round. Before the
+fix the client received a `ToolSearch` call that it never declared. Run it
+before any release touching the passthrough tool filters, the early-stop
+tracker, or deferred-tool registration.
+
+## Antigravity prompt byte budget (#1382)
+
+`node scripts/e2e-antigravity-prompt-limit.mjs <dist/server.js> <pi cli.js> <official agy> <report.json> <label>`
+runs actual Pi in RPC mode against a built Meridian and official `agy`
+(`gemini-3.8-flash-low`). Turn 1 reads six 40 KB files with Pi's `read` tool
+so the conversation exceeds `agy`'s ~192,000-byte single-step input cap. After
+the live `agy` process expires (`idleConversationMs: 3000`), Turn 2 asks
+without tools for the code at the end of the newest file, the code at the top of
+the oldest file, and a nonce from the question.
+
+Run once against an unbudgeted baseline (which sends ~249 KB in the replayed step
+and reports `NEWEST_TURN_LOST`) and once against the candidate (which shrinks
+the oldest tool results first to ~170 KB and reports `NEWEST_TURN_DELIVERED`
+with `newestTail: true`, `oldestHead: true`, `nonce: true`, and `toolCalls: 0`).
+
+
+## Maintained actual-client profile history probe
+
+The [E85 client history harness](docs/maintenance/evidence/e85-client-history-harness.md)
+checks keyed return, a separate actual OpenCode rewind and keyless Pi with
+retained profile mappings and exact native namespaces. Its scripted upstream
+preflight does not replace the actual-model acceptance required by #1401.

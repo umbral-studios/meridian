@@ -1,5 +1,334 @@
 # Changelog
 
+## [1.94.0](https://github.com/rynfar/meridian/compare/meridian-v1.93.0...meridian-v1.94.0) (2026-11-22)
+
+
+### Features
+
+* **antigravity:** move the compatibility gate to agy 1.5.5 ([#1537](https://github.com/rynfar/meridian/issues/1537)) ([ae78e27](https://github.com/rynfar/meridian/commit/ae78e27aaee649a4080376e20f96c134e3389fb7))
+* **chatgpt:** a per-seat renewal interval, and each seat's renewal history ([#1546](https://github.com/rynfar/meridian/issues/1546)) ([203cf57](https://github.com/rynfar/meridian/commit/203cf57c2c9bcd2d5fd58617bab484c249bea69f))
+* **keepalive:** client-requested cache beats ([#1518](https://github.com/rynfar/meridian/issues/1518)) ([f4d8288](https://github.com/rynfar/meridian/commit/f4d828813d733da2610e6e343df7825a0f95fc6d))
+* **profiles:** keep login history and logout records per Claude credential ([#1545](https://github.com/rynfar/meridian/issues/1545)) ([6c90e4f](https://github.com/rynfar/meridian/commit/6c90e4f7cf4b8b28b0f44866263600a62910a4b5))
+* **profiles:** show each Claude account's free resets, and redeem one from /profiles ([#1576](https://github.com/rynfar/meridian/issues/1576)) ([f411d9c](https://github.com/rynfar/meridian/commit/f411d9c4edc9c5646d9ce8d9285b946d9b817742))
+* **transcripts:** clean idle profiles with an idle sweep that keeps process custody ([#1551](https://github.com/rynfar/meridian/issues/1551)) ([e176fb3](https://github.com/rynfar/meridian/commit/e176fb35f1579775f6590d217b66563234827dfe))
+* **ui:** show a refusal's note as the out-of badge's tooltip ([#1569](https://github.com/rynfar/meridian/issues/1569)) ([ed2231b](https://github.com/rynfar/meridian/commit/ed2231b608de91faf444f684647af4dc0689f4d6))
+
+
+### Bug Fixes
+
+* **chatgpt:** match a vanished plugin checkout inside another package ([#1556](https://github.com/rynfar/meridian/issues/1556)) ([4dad0cc](https://github.com/rynfar/meridian/commit/4dad0cc1c0dc9024b0eee40058719cec445ac94f))
+* **chatgpt:** renew a seat whose access token chatgpt.com refused ([#1523](https://github.com/rynfar/meridian/issues/1523)) ([ee0dfdb](https://github.com/rynfar/meridian/commit/ee0dfdb5b5fa23995610586b78b00e48f8273c34))
+* **claude-code:** resume tool rounds after a one-request system reminder ([#1396](https://github.com/rynfar/meridian/issues/1396)) ([e8b4199](https://github.com/rynfar/meridian/commit/e8b41995a22f987ec85b78a956395afa23640f7c))
+* **errors:** preserve model usage refusals for client fallback ([#1586](https://github.com/rynfar/meridian/issues/1586)) ([a60cc5a](https://github.com/rynfar/meridian/commit/a60cc5a08ccbee46ae76803a23ee2dbc571c85b6))
+* make Antigravity client tool allowance configurable ([#1564](https://github.com/rynfar/meridian/issues/1564)) ([bd30120](https://github.com/rynfar/meridian/commit/bd30120d903f982fe21bf1900ed61157731fa176))
+* never auto-compact client-owned history in passthrough ([#1568](https://github.com/rynfar/meridian/issues/1568)) ([44c72ad](https://github.com/rynfar/meridian/commit/44c72ad9bb1e0b4d3a9703741ba1ab4d3cfde716))
+* **pi:** answer Oh My Pi side calls from an unpublished fork ([#1553](https://github.com/rynfar/meridian/issues/1553)) ([a9ee337](https://github.com/rynfar/meridian/commit/a9ee337250601320ed72febca1b7e51ab82b63c1))
+* **providers:** keep ChatGPT accounts out of the Claude card ([#1583](https://github.com/rynfar/meridian/issues/1583)) ([0c9883e](https://github.com/rynfar/meridian/commit/0c9883eaf72e3ecaafd0ad49f35cd87a2b3cc63d))
+* **routing:** keep a conversation on its account across a restart ([#1588](https://github.com/rynfar/meridian/issues/1588)) ([2025381](https://github.com/rynfar/meridian/commit/2025381a2bc5df9d2bf166d5764de2a475ad30b1))
+* **session:** let session cleanup keep up with the transcripts turns leave ([#1399](https://github.com/rynfar/meridian/issues/1399)) ([22210a9](https://github.com/rynfar/meridian/commit/22210a9a25f3eeebead803b86211df15715f24ce))
+* **session:** reclaim a torn turn lock left from before the current boot ([#1555](https://github.com/rynfar/meridian/issues/1555)) ([307646b](https://github.com/rynfar/meridian/commit/307646b0ac81dce1bfcb1f63a332b2b565ff0b79))
+
+## [1.93.0](https://github.com/rynfar/meridian/compare/meridian-v1.92.0...meridian-v1.93.0) (2026-11-17)
+
+
+### Features
+
+* make the OAuth usage cache TTL configurable ([#1502](https://github.com/rynfar/meridian/issues/1502)) ([41bae4c](https://github.com/rynfar/meridian/commit/41bae4cbbc04d26c13b16c1df190311ae9e32c54))
+* **profiles:** remove a Claude profile from the Profiles page ([#1493](https://github.com/rynfar/meridian/issues/1493)) ([b70a7b0](https://github.com/rynfar/meridian/commit/b70a7b056fab08d0eb7cd40e578edfb975f0120b))
+* **ui:** mark card activation with a brand strip and show the allowance badge ([#1544](https://github.com/rynfar/meridian/issues/1544)) ([bf7835a](https://github.com/rynfar/meridian/commit/bf7835a0cfcff5679c61dfa0ee8a4ab585ae05be))
+
+
+### Bug Fixes
+
+* **chatgpt:** drop temperature and top_p, which the Codex backend refuses ([#1530](https://github.com/rynfar/meridian/issues/1530)) ([b5ccb78](https://github.com/rynfar/meridian/commit/b5ccb788876b4b55f76d63ce6801f9e6286e09a7))
+* classify the per-tier refusal that links usage credits and bench only its model ([#1542](https://github.com/rynfar/meridian/issues/1542)) ([5226fbd](https://github.com/rynfar/meridian/commit/5226fbde773a90070c13e4886af4adb0b4e9163e))
+* log recovered passthrough streaming turns as completed ([#1534](https://github.com/rynfar/meridian/issues/1534)) ([d1d84bd](https://github.com/rynfar/meridian/commit/d1d84bd43e1f1af25b55916bb79e4c69fddca6b1))
+* make signal-stopped Claude Code requests retryable ([#1533](https://github.com/rynfar/meridian/issues/1533)) ([26f8bf9](https://github.com/rynfar/meridian/commit/26f8bf9358f5f223fcca5c791972ed18a8bae138))
+* **profiles:** notice a plan that changed, not only one that is missing ([#1498](https://github.com/rynfar/meridian/issues/1498)) ([9b8d9d1](https://github.com/rynfar/meridian/commit/9b8d9d150c743498bc735bf0b6e82c2dedca97b7))
+* **profiles:** refuse a request pinned to a profile that does not exist ([#1529](https://github.com/rynfar/meridian/issues/1529)) ([dc3e968](https://github.com/rynfar/meridian/commit/dc3e968872ebce6063707408118dcf7ffb327635))
+* **session:** stop failing fresh keyed turns over a neighbor's slot writes ([#1532](https://github.com/rynfar/meridian/issues/1532)) ([8451081](https://github.com/rynfar/meridian/commit/84510815ce753972d85ebd193223ce87b77cbf69))
+* show Claude Extra Usage in dollars, not cents, and show spend past the limit ([#1549](https://github.com/rynfar/meridian/issues/1549)) ([c58cfcf](https://github.com/rynfar/meridian/commit/c58cfcf26685893280cdc4cbf0824501a5847a41))
+* **shutdown:** let a restart exit cleanly and its successor start at once ([#1539](https://github.com/rynfar/meridian/issues/1539)) ([860beb7](https://github.com/rynfar/meridian/commit/860beb78a0393a4e4b5d08a3e8fc010c3efcd318))
+
+
+### Performance
+
+* **session:** stop fsyncing lock candidates and process gates ([#1548](https://github.com/rynfar/meridian/issues/1548)) ([999465c](https://github.com/rynfar/meridian/commit/999465c28902a2498581aac3fdc611e5e2199744))
+
+## [1.92.0](https://github.com/rynfar/meridian/compare/meridian-v1.91.0...meridian-v1.92.0) (2026-11-16)
+
+
+### Features
+
+* take usage figures from the followed instance, not from Anthropic ([#1499](https://github.com/rynfar/meridian/issues/1499)) ([29dbb33](https://github.com/rynfar/meridian/commit/29dbb339334fdbfa58d604aefa07fdeaf821dacd))
+
+## [1.91.0](https://github.com/rynfar/meridian/compare/meridian-v1.90.0...meridian-v1.91.0) (2026-11-14)
+
+
+### Features
+
+* **routing:** cool down profiles signed in to the refused account ([#1494](https://github.com/rynfar/meridian/issues/1494)) ([48b00a3](https://github.com/rynfar/meridian/commit/48b00a3b59dbc26a581d8567027c018ffa6ac253))
+
+
+### Bug Fixes
+
+* **claude-code:** key in-process teammates by their name@team agent id ([#1520](https://github.com/rynfar/meridian/issues/1520)) ([bd4128a](https://github.com/rynfar/meridian/commit/bd4128a3d22d0f04d267398430d9de876b0df41f))
+* **passthrough:** keep a prefixed ToolSearch call inside the SDK ([#1526](https://github.com/rynfar/meridian/issues/1526)) ([8c22ad8](https://github.com/rynfar/meridian/commit/8c22ad84b32fc3aeb8a80e48ba4274e047f9cd2f))
+* reclaim turn locks whose own release failed ([#1525](https://github.com/rynfar/meridian/issues/1525)) ([3a48b0d](https://github.com/rynfar/meridian/commit/3a48b0dddcc020704bb4d836683cadc83d918ef5))
+* resume a history whose user messages were regrouped ([#1510](https://github.com/rynfar/meridian/issues/1510)) ([84c2a83](https://github.com/rynfar/meridian/commit/84c2a83a938addcc5355d64d0d1af5f60fa0b03b))
+* **routing:** bench a per-model weekly refusal only for that model ([#1524](https://github.com/rynfar/meridian/issues/1524)) ([dacea62](https://github.com/rynfar/meridian/commit/dacea62623334e35898ecb6b907832aefff465de))
+
+## [1.90.0](https://github.com/rynfar/meridian/compare/meridian-v1.89.0...meridian-v1.90.0) (2026-11-13)
+
+
+### Features
+
+* **models:** add Claude Fable 5.2 ([#1527](https://github.com/rynfar/meridian/issues/1527)) ([eab8d9b](https://github.com/rynfar/meridian/commit/eab8d9bd8fe37154d4dbb47c9c0c8ed445d60f91))
+* **profiles:** filter accounts by login state ([#1495](https://github.com/rynfar/meridian/issues/1495)) ([663311e](https://github.com/rynfar/meridian/commit/663311e1c7da8e599ffdef330c8b2dfa4bdaf758))
+
+
+### Bug Fixes
+
+* **landing:** finishing a text selection on a card does not switch accounts ([#1496](https://github.com/rynfar/meridian/issues/1496)) ([63c33fa](https://github.com/rynfar/meridian/commit/63c33faf0637bde3bf45ee188d069c0dabcc126a))
+
+## [1.89.0](https://github.com/rynfar/meridian/compare/meridian-v1.88.0...meridian-v1.89.0) (2026-11-09)
+
+
+### Features
+
+* keep a stopped turn's session when the client discarded its output ([#1480](https://github.com/rynfar/meridian/issues/1480)) ([3a700e3](https://github.com/rynfar/meridian/commit/3a700e365fef08b4549642746a9ccbf59c64d95e))
+
+
+### Bug Fixes
+
+* **auth:** refresh on Anthropic's "OAuth access token has expired" wording ([#1490](https://github.com/rynfar/meridian/issues/1490)) ([b9e547e](https://github.com/rynfar/meridian/commit/b9e547e34fa9bd2f2ab0e0371091738a4438defe))
+* avoid occupied store-lock writes and isolate native test fixtures ([#1506](https://github.com/rynfar/meridian/issues/1506)) ([2297d61](https://github.com/rynfar/meridian/commit/2297d61e4f157ad6448dc787c64849f565f4377f))
+* keep explicit models on refusal fallback ([#1505](https://github.com/rynfar/meridian/issues/1505)) ([16c2149](https://github.com/rynfar/meridian/commit/16c214941bf3f05aa4015a70d8b81bd94857a88f))
+* **landing:** size the (i) details popup to its card ([#1497](https://github.com/rynfar/meridian/issues/1497)) ([e623e82](https://github.com/rynfar/meridian/commit/e623e82e53a810fe1638360c2526a349746ee9e5))
+* probe liveness in the Docker healthcheck ([#1514](https://github.com/rynfar/meridian/issues/1514)) ([89fab76](https://github.com/rynfar/meridian/commit/89fab76f546d29b151f90a8fa9dd7810c1adde52))
+* **profiles:** a renamed profile keeps its place in the pool order ([#1489](https://github.com/rynfar/meridian/issues/1489)) ([0e42051](https://github.com/rynfar/meridian/commit/0e4205137997fa87364deec5f9517ff6ab151e7c))
+* **profiles:** keep password managers out of the page's text fields ([#1492](https://github.com/rynfar/meridian/issues/1492)) ([74d1365](https://github.com/rynfar/meridian/commit/74d13657eee837da90af1a63261727c399f4247b))
+* report safeguard refusals as refusals, not truncations ([#1513](https://github.com/rynfar/meridian/issues/1513)) ([d482b89](https://github.com/rynfar/meridian/commit/d482b8951c2646d12a47700391919403275273fb))
+* **session:** invalidate evicted JSON cache after durable commit ([67d02f5](https://github.com/rynfar/meridian/commit/67d02f56ba69b7e738aea67119ba5b1376ef0db0))
+* **ui:** let long addresses and executable paths wrap on a phone ([#1491](https://github.com/rynfar/meridian/issues/1491)) ([f6b3e8a](https://github.com/rynfar/meridian/commit/f6b3e8a2170e7f05fc9a0c14b032638c00cd0131))
+
+## [1.88.0](https://github.com/rynfar/meridian/compare/meridian-v1.87.0...meridian-v1.88.0) (2026-11-02)
+
+
+### Features
+
+* **desktop:** redesign Meridian Desktop around the service clients use ([#1470](https://github.com/rynfar/meridian/issues/1470)) ([d48599d](https://github.com/rynfar/meridian/commit/d48599db6bbd5d412bb39dd0ef38602fce36ad0a))
+* hold back a weekly reserve on priority-routed profiles ([#1484](https://github.com/rynfar/meridian/issues/1484)) ([2a806fd](https://github.com/rynfar/meridian/commit/2a806fde11656ac0be8d1274f858aca2e8bdd5a9))
+
+
+### Bug Fixes
+
+* **desktop:** address the post-merge review of the redesign ([#1473](https://github.com/rynfar/meridian/issues/1473)) ([5de4cf3](https://github.com/rynfar/meridian/commit/5de4cf3ecdef7afbd1aaa1410018b09996a91f87))
+* honor Pi's cache-only model refresh phase ([#1476](https://github.com/rynfar/meridian/issues/1476)) ([6663c0f](https://github.com/rynfar/meridian/commit/6663c0f99c0bee7108ef348e205d1df2ca6aa4c0))
+* map Chat Completions file parts to Claude documents ([#1482](https://github.com/rynfar/meridian/issues/1482)) ([f331ffe](https://github.com/rynfar/meridian/commit/f331ffe71764167111879f6dcd91974925535759))
+* **nix:** build packages with the consumer's nixpkgs ([#1475](https://github.com/rynfar/meridian/issues/1475)) ([7a971fd](https://github.com/rynfar/meridian/commit/7a971fd11a75bcd65b596fe71bd92141aa04a74b))
+* **passthrough:** keep Claude Code's own tool search working when it defers tools ([#1478](https://github.com/rynfar/meridian/issues/1478)) ([3903db4](https://github.com/rynfar/meridian/commit/3903db448892c91cd4428ca3819ef9a00e449460))
+* **profiles:** skip the default auth context when no profile uses it ([#1471](https://github.com/rynfar/meridian/issues/1471)) ([6056b54](https://github.com/rynfar/meridian/commit/6056b54a7c6af97cb199381bbc1be578cee8136d))
+* stop polling usage from hidden / and /profiles tabs ([#1477](https://github.com/rynfar/meridian/issues/1477)) ([8404328](https://github.com/rynfar/meridian/commit/84043282aec4c83e29bc052943140abdeca8754a))
+* support OpenCode Desktop 2.2 ([#1467](https://github.com/rynfar/meridian/issues/1467)) ([034ec11](https://github.com/rynfar/meridian/commit/034ec1112df222b07ad1235a768ea662f17820cc))
+
+## [1.87.0](https://github.com/rynfar/meridian/compare/meridian-v1.86.0...meridian-v1.87.0) (2026-10-27)
+
+
+### Features
+
+* check loaded plugins for updates alongside Meridian ([#1445](https://github.com/rynfar/meridian/issues/1445)) ([a70a992](https://github.com/rynfar/meridian/commit/a70a992557ca72974af4b879a7ea2e556d091bce))
+* list and redeem Claude banked resets ([#1429](https://github.com/rynfar/meridian/issues/1429)) ([19b0f76](https://github.com/rynfar/meridian/commit/19b0f76230f97be833ffca83fa98fd75b2ff9be0))
+* optional prompt-cache keepalive for idle sessions ([#1193](https://github.com/rynfar/meridian/issues/1193)) ([1b643b1](https://github.com/rynfar/meridian/commit/1b643b1a59efa4a9f49616437d66ce683d8bf95a))
+* **profiles:** flag profiles signed in to one account, show a card updating after sign-in, refresh pages in place ([#1446](https://github.com/rynfar/meridian/issues/1446)) ([72da174](https://github.com/rynfar/meridian/commit/72da1744b93e94e48c2bde1ad64af179ca3175a5))
+
+
+### Bug Fixes
+
+* **antigravity:** expand a leading ~ in PI_CODING_AGENT_DIR for Pi setup ([#1456](https://github.com/rynfar/meridian/issues/1456)) ([df3839e](https://github.com/rynfar/meridian/commit/df3839e3e7312606967c0a726b75b8a7618cb74b))
+* **chatgpt:** list a seat as it was while its renewal is out ([#1463](https://github.com/rynfar/meridian/issues/1463)) ([2534575](https://github.com/rynfar/meridian/commit/253457540f08b57ddbb376d6885949cada1d0184))
+* delete old Claude Code transcripts again ([#1261](https://github.com/rynfar/meridian/issues/1261)) ([3548ff2](https://github.com/rynfar/meridian/commit/3548ff28b3256e57691eb65cc2380f1d0b3f49ef))
+* **opencode:** keep V2 compaction on the conversation's model tier ([#1458](https://github.com/rynfar/meridian/issues/1458)) ([c433b20](https://github.com/rynfar/meridian/commit/c433b205de7d7f722368082c2c5b1633e8f684c4))
+* **passthrough:** share built tool definitions between sessions ([#1410](https://github.com/rynfar/meridian/issues/1410)) ([9d971d5](https://github.com/rynfar/meridian/commit/9d971d504d9f05ada8d9ff7a71670a3b447772ea))
+* **settings:** put each control on its label's line and name the env var that overrides a setting ([#1443](https://github.com/rynfar/meridian/issues/1443)) ([662fd4c](https://github.com/rynfar/meridian/commit/662fd4c15f52448882a3b52d546baa7e7007b2cd))
+
+
+### Performance
+
+* **passthrough:** share per-session tool lists between sessions ([#1444](https://github.com/rynfar/meridian/issues/1444)) ([cb37785](https://github.com/rynfar/meridian/commit/cb3778580e0d578fe0e9f76e8e04df9bdab800f3))
+
+## [1.86.0](https://github.com/rynfar/meridian/compare/meridian-v1.85.0...meridian-v1.86.0) (2026-10-26)
+
+
+### Features
+
+* add the Meridian Pi extension and meridian setup --client pi ([#1408](https://github.com/rynfar/meridian/issues/1408)) ([bd02173](https://github.com/rynfar/meridian/commit/bd021733deb054bbb95cacc0383fa816469e5773))
+* read x-session-id as conversation identity on /v1/chat/completions ([#1426](https://github.com/rynfar/meridian/issues/1426)) ([a5a939b](https://github.com/rynfar/meridian/commit/a5a939be8e3bd43e73b8750963900568530e6445))
+
+
+### Bug Fixes
+
+* **antigravity:** compact older assistant text in active tool loops ([#1437](https://github.com/rynfar/meridian/issues/1437)) ([075e9e4](https://github.com/rynfar/meridian/commit/075e9e4736d3457e12dda1a0108531b9b5843e96))
+* **chatgpt:** release a turn that fails before reaching the backend ([#1440](https://github.com/rynfar/meridian/issues/1440)) ([c84af24](https://github.com/rynfar/meridian/commit/c84af243708578c0f15c92acad90fa68e364aaa9))
+* **pi:** tier in-process pi-subagents children whose prompt is appended ([#1453](https://github.com/rynfar/meridian/issues/1453)) ([5359f63](https://github.com/rynfar/meridian/commit/5359f63404645e6f44b335c5ba4f0dc755f5f7c5))
+* require the Pi scrub in the live Pi harness and tell Pi users they need it ([#1452](https://github.com/rynfar/meridian/issues/1452)) ([cb767de](https://github.com/rynfar/meridian/commit/cb767defa07c27e1459f7616cfa36129584a5db4))
+
+## [1.85.0](https://github.com/rynfar/meridian/compare/meridian-v1.84.0...meridian-v1.85.0) (2026-10-21)
+
+
+### Features
+
+* **session:** add opt-in SQLite bookkeeping with offline recovery ([91df1ba](https://github.com/rynfar/meridian/commit/91df1ba233593e53118c2e9184f5a13d1d0f8902))
+
+
+### Bug Fixes
+
+* **docker:** include the session bookkeeping maintenance CLI and verify migration, awaited cleanup and export in the runtime image.
+* run native Claude Code backend sessions in the client working directory ([#1395](https://github.com/rynfar/meridian/pull/1395))
+* probe SDK wrapper identity asynchronously with a bounded deadline ([#1394](https://github.com/rynfar/meridian/pull/1394))
+* stop priority-routed generation when its parent client cancels or shuts down ([#1397](https://github.com/rynfar/meridian/pull/1397))
+* apply OpenCode instructions after a primary-agent switch ([#1423](https://github.com/rynfar/meridian/issues/1423)) ([5187ee2](https://github.com/rynfar/meridian/commit/5187ee293917896d90bf9829ee90daf3d9680b9a))
+* deliver Responses input_file PDFs as document blocks ([acb8d39](https://github.com/rynfar/meridian/commit/acb8d390e4d764e5d2e7a9b7c60fb17df47c25dd))
+* isolate client-owned passthrough from proxy-host settings and MCP discovery ([#1406](https://github.com/rynfar/meridian/issues/1406)) ([90e9349](https://github.com/rynfar/meridian/commit/90e934976d760e9c3af68c2c0eccffdb8a6fd061))
+* keep consecutive user messages in the current turn ([a2c19df](https://github.com/rynfar/meridian/commit/a2c19dfa23d9d8586a1d9f286c5467a381052595))
+* **opencode:** skip the Claude Code preset for one-shot title and summary requests ([#1428](https://github.com/rynfar/meridian/issues/1428)) ([19ff3bc](https://github.com/rynfar/meridian/commit/19ff3bcac167cdcbbd91a6f79f7af07605a0ad99))
+* reject unreadable account session copies before resume ([3248387](https://github.com/rynfar/meridian/commit/32483870992ce3f953322cf6c1bf9bbdaede2469))
+* **session:** await ordered cache cleanup with immediate memory reset ([#1433](https://github.com/rynfar/meridian/issues/1433)) ([dcc1b8c](https://github.com/rynfar/meridian/commit/dcc1b8c9d78738217aaf4633659704db9b06bd11))
+* stop client reminder discovery at non-text content ([ea4c6a6](https://github.com/rynfar/meridian/commit/ea4c6a6f494b5a8897f31f76033bd60a8ec343a6))
+
+## [1.84.0](https://github.com/rynfar/meridian/compare/meridian-v1.83.1...meridian-v1.84.0) (2026-10-19)
+
+
+### Features
+
+* **profiles:** ?provider= links open / and /profiles on given provider chips ([#1411](https://github.com/rynfar/meridian/issues/1411)) ([58d9dd8](https://github.com/rynfar/meridian/commit/58d9dd8c002cc9f63e966a92770c66bd908f27b5))
+
+
+### Bug Fixes
+
+* warn at startup that Bun-hosted requests may continue after client cancellation; identify the tested Bun versions and Node launch alternatives ([#1398](https://github.com/rynfar/meridian/pull/1398)) ([70b5af1](https://github.com/rynfar/meridian/commit/70b5af12a7ab72840d023206e310f931afd5635a))
+* forward mid-stream errors on OpenAI chat completions streams ([#1407](https://github.com/rynfar/meridian/issues/1407)) ([6c241a8](https://github.com/rynfar/meridian/commit/6c241a897bdc7ffe4c233d32270a17402b3528a0))
+
+## [1.83.1](https://github.com/rynfar/meridian/compare/meridian-v1.83.0...meridian-v1.83.1) (2026-10-16)
+
+
+### Bug Fixes
+
+* advertise native Opus and Fable context on Pro ([#1358](https://github.com/rynfar/meridian/issues/1358)) ([29a2467](https://github.com/rynfar/meridian/commit/29a24675673b6951c6645548f59d301e53300702))
+* preserve context overflow signals for client compaction ([#1388](https://github.com/rynfar/meridian/issues/1388)) ([f13f413](https://github.com/rynfar/meridian/commit/f13f413299bf95beecc832b437d19a37150186f7))
+* **profiles:** backfill missing Team seat tiers during token refresh ([#1329](https://github.com/rynfar/meridian/issues/1329)) ([0e0adce](https://github.com/rynfar/meridian/commit/0e0adce6ad33626e61bee6fb63dcfb4810e8aa1c))
+* **profiles:** clear stale routing exhaustion and spent state on re-auth or refresh ([#1392](https://github.com/rynfar/meridian/issues/1392)) ([458bba7](https://github.com/rynfar/meridian/commit/458bba70002ebaafc82ab12e69cd2d4ab9ebc7f0))
+* renew the OAuth usage token before expiry and after a run of 429s ([#1389](https://github.com/rynfar/meridian/issues/1389)) ([dfe264d](https://github.com/rynfar/meridian/commit/dfe264daf2bca18fcc426e4e1268987ea166c427))
+
+## [1.83.0](https://github.com/rynfar/meridian/compare/meridian-v1.82.0...meridian-v1.83.0) (2026-10-15)
+
+
+### Features
+
+* **profiles:** track each login's lifetime and say when it needs renewing ([#1260](https://github.com/rynfar/meridian/issues/1260)) ([5c8a942](https://github.com/rynfar/meridian/commit/5c8a9425a8116a8dfe0e55b8ce57bcab53e52084))
+* serve GPT models from ChatGPT subscriptions ([#1377](https://github.com/rynfar/meridian/issues/1377)) ([282254e](https://github.com/rynfar/meridian/commit/282254e0581cec0c42e160ff0540600fecc29bfe))
+
+
+### Bug Fixes
+
+* **claude-code:** isolate interactive session-title and first-caption side calls ([#1381](https://github.com/rynfar/meridian/issues/1381)) ([626a175](https://github.com/rynfar/meridian/commit/626a175165c5295fb2a4de42023d6f9117f18f1e))
+* default thinking display to summarized under Thinking Passthrough ([#1374](https://github.com/rynfar/meridian/issues/1374)) ([769f6b9](https://github.com/rynfar/meridian/commit/769f6b9c92b117d77da6fbc0d14a81e7ea12b60b))
+* keep Antigravity prompts within agy's input step limit instead of losing the newest turn ([#1382](https://github.com/rynfar/meridian/issues/1382)) ([72dd813](https://github.com/rynfar/meridian/commit/72dd81384bc79196e4dc68830a93c05c5ba0f5a1))
+* **proxy:** clear session-turn watchdog when queued waiter cancels ([#1380](https://github.com/rynfar/meridian/issues/1380)) ([#1383](https://github.com/rynfar/meridian/issues/1383)) ([2878599](https://github.com/rynfar/meridian/commit/2878599b70589f35fae904b8b1e68678d1693713))
+* **proxy:** retain rollback UUIDs across managed forks ([#1371](https://github.com/rynfar/meridian/issues/1371)) and enable ToolSearch for deferred passthrough tools ([#1368](https://github.com/rynfar/meridian/issues/1368)) ([#1386](https://github.com/rynfar/meridian/issues/1386)) ([42352ed](https://github.com/rynfar/meridian/commit/42352edc995661a8650495c14b52bc48f20d5b81))
+* recover passthrough tool calls the CLI rejects as unparseable JSON ([#1361](https://github.com/rynfar/meridian/issues/1361)) ([e41b284](https://github.com/rynfar/meridian/commit/e41b28437e0ac6a5ea4442e8f7c26b9af61dc99f))
+* route streamed OpenAI tool arguments by content block ([#1376](https://github.com/rynfar/meridian/issues/1376)) ([7c935a4](https://github.com/rynfar/meridian/commit/7c935a407d3505a1078a9cc4d8748abf907149ae))
+
+## [1.82.0](https://github.com/rynfar/meridian/compare/meridian-v1.81.0...meridian-v1.82.0) (2026-10-14)
+
+
+### Features
+
+* configure Antigravity conversation idle retention independently ([#1356](https://github.com/rynfar/meridian/issues/1356)) ([b68710f](https://github.com/rynfar/meridian/commit/b68710f057a3bbdb4e01d650c0bd94b62247eea7))
+* fail readiness while Anthropic is unreachable from the host ([#1232](https://github.com/rynfar/meridian/issues/1232)) ([0559c55](https://github.com/rynfar/meridian/commit/0559c554d1efb320fda1a7741812f0fe83a9e42d))
+* POST /drain holds new requests so a restart can find nothing in flight ([#1224](https://github.com/rynfar/meridian/issues/1224)) ([09ae931](https://github.com/rynfar/meridian/commit/09ae9316f2a1602bcdcbd43665465be2604c3f3c))
+
+
+### Bug Fixes
+
+* **claude-code:** keep progress captions and session-state calls out of working sessions ([#1292](https://github.com/rynfar/meridian/issues/1292)) ([cbed8fa](https://github.com/rynfar/meridian/commit/cbed8faaae0d6521e26cdc56beb7b71508c27a18))
+* **claude-code:** key each Agent-tool subagent apart from its parent session ([#1231](https://github.com/rynfar/meridian/issues/1231)) ([84e161b](https://github.com/rynfar/meridian/commit/84e161b9c12478bbc4f568c0d7e928ea90150fe7))
+* hand CLI-rejected undeclared tool calls to the client ([#1373](https://github.com/rynfar/meridian/issues/1373)) ([8d447ea](https://github.com/rynfar/meridian/commit/8d447ea35284b49edf2bbf9f569c31e08fb4788b))
+* isolate Polytoken parent, child, and native title conversations ([#1343](https://github.com/rynfar/meridian/issues/1343)) ([a48a849](https://github.com/rynfar/meridian/commit/a48a84982453d3b4748ddbdf566455597e13c836))
+* **passthrough:** stop a lifted turn budget at the forwarded tool batch ([#1370](https://github.com/rynfar/meridian/issues/1370)) ([431ec20](https://github.com/rynfar/meridian/commit/431ec2014db53018e07711643142fd38abfbe47f))
+* **plugins:** read plugins.json from the config directory ([#1360](https://github.com/rynfar/meridian/issues/1360)) ([58c4126](https://github.com/rynfar/meridian/commit/58c4126c343e924afae6023c90f7fb0565d31130))
+* preserve healthy streaming turns through queueing and tool generation ([#1344](https://github.com/rynfar/meridian/issues/1344)) ([8edccd7](https://github.com/rynfar/meridian/commit/8edccd790f56fdee72a20b71337eef8ab6dec1ed))
+* preserve Home Manager environment values through systemd ([#1353](https://github.com/rynfar/meridian/issues/1353)) ([506a811](https://github.com/rynfar/meridian/commit/506a811d319184381164dab5995703cbcd5b9906))
+* preserve passthrough tools across overlapping SDK queries ([#1349](https://github.com/rynfar/meridian/issues/1349)) ([3f5f4f8](https://github.com/rynfar/meridian/commit/3f5f4f81cd2205ebd62381d8c574d6a6f9ded2d9))
+* prevent historical image amplification during replay ([#1351](https://github.com/rynfar/meridian/issues/1351)) ([a8a214b](https://github.com/rynfar/meridian/commit/a8a214bfc53784c3e87456447ae9a327be6a70b2))
+* report the actual Extra Usage refusal to clients ([#1346](https://github.com/rynfar/meridian/issues/1346)) ([16fac4c](https://github.com/rynfar/meridian/commit/16fac4c6b4b95a97f7dbb7ff4d00946d5e3aa06f))
+* resume a tool checkpoint settled as per-call echo/result pairs ([#1201](https://github.com/rynfar/meridian/issues/1201)) ([fa4266e](https://github.com/rynfar/meridian/commit/fa4266e16e0339bc86c36db249bc20432c24c648))
+* resume OpenCode checkpoints after instruction updates ([#1354](https://github.com/rynfar/meridian/issues/1354)) ([fa90c9a](https://github.com/rynfar/meridian/commit/fa90c9aaf1e99d5fbd69f6725ce8be0dcc3cfff3))
+* retain priority failover across SSE keepalives ([#1350](https://github.com/rynfar/meridian/issues/1350)) ([736e9fd](https://github.com/rynfar/meridian/commit/736e9fd6162ebd8cadbfbcd687dfec2c7acdc129))
+* **session:** isolate Claude Code auto-mode classifier requests from session resume ([#1211](https://github.com/rynfar/meridian/issues/1211)) ([eb1f462](https://github.com/rynfar/meridian/commit/eb1f4621178bdd035cfa31262ff2ff83122fa06b))
+* **session:** join original SDK pipes and reserve escalation time ([#1334](https://github.com/rynfar/meridian/issues/1334)) ([0d12f6a](https://github.com/rynfar/meridian/commit/0d12f6a11f52f78bdb8760a5b16f29acea4bb8a7))
+* **session:** let auxiliary replays reuse their cached prefix ([#1297](https://github.com/rynfar/meridian/issues/1297)) ([74ee967](https://github.com/rynfar/meridian/commit/74ee96752564276293fad208004881dc2dacea1d))
+* synchronize npm lock with the supported Claude Code floor ([#1355](https://github.com/rynfar/meridian/issues/1355)) ([fb5854b](https://github.com/rynfar/meridian/commit/fb5854be5be50bb5abad95d1eb955ca881d3dbc8))
+* treat Sonnet 5+ as a native 1M-context model ([#1213](https://github.com/rynfar/meridian/issues/1213)) ([55edbcc](https://github.com/rynfar/meridian/commit/55edbcc35f1b008628967b07a05b632dc47063df))
+
+## [1.81.0](https://github.com/rynfar/meridian/compare/meridian-v1.80.0...meridian-v1.81.0) (2026-10-12)
+
+
+### Features
+
+* allow opt-in Home Manager service environment isolation ([#1320](https://github.com/rynfar/meridian/issues/1320)) ([aee79ae](https://github.com/rynfar/meridian/commit/aee79ae3966b8b1d32f8d2a7fde3ec01f7ec2686))
+* choose the Claude Code executable for subsequent turns ([#1321](https://github.com/rynfar/meridian/issues/1321)) ([0d86379](https://github.com/rynfar/meridian/commit/0d86379b42cf6ad26979d146c755eb858553d1f0))
+* **models:** support Claude Haiku 5.5 ([#1337](https://github.com/rynfar/meridian/issues/1337)) ([4dfdfe4](https://github.com/rynfar/meridian/commit/4dfdfe4e215de13ca71040dc3714d61ebeada384))
+
+
+### Bug Fixes
+
+* **auth:** finish slow checks without blocking health callers ([#1300](https://github.com/rynfar/meridian/issues/1300)) ([30c738d](https://github.com/rynfar/meridian/commit/30c738d77d5e7839577ebc5d144b74da4590e319))
+* **auth:** record explicit Claude logout instead of cached login ([#1331](https://github.com/rynfar/meridian/issues/1331)) ([85db81f](https://github.com/rynfar/meridian/commit/85db81fee02dc00e08f8d3bb9d910aecc8bc1124))
+* avoid publishing identical transcript locators ([#1336](https://github.com/rynfar/meridian/issues/1336)) ([e68b9bc](https://github.com/rynfar/meridian/commit/e68b9bcadd7597d16724a3655b7322cd02a965ad))
+* **build:** retain source identity after fingerprint failure ([#1333](https://github.com/rynfar/meridian/issues/1333)) ([109cf9e](https://github.com/rynfar/meridian/commit/109cf9e45ca26f63e8d247e5356f64c9feca4558))
+* honor plugin message histories in SDK execution ([#1324](https://github.com/rynfar/meridian/issues/1324)) ([cd55dd9](https://github.com/rynfar/meridian/commit/cd55dd9c94d39bea0dc009c8d011e6e352f42d3b))
+* **profiles:** flag accounts that need a login on Profiles ([#1318](https://github.com/rynfar/meridian/issues/1318)) ([74ee551](https://github.com/rynfar/meridian/commit/74ee5515cde58a4df03a48c0ca38abb20ccad648))
+* **session:** deliver answered turns when lifecycle publication stalls ([097530c](https://github.com/rynfar/meridian/commit/097530c824c7c2096c82b89de85fd6550479b603))
+* **telemetry:** preserve request rows across transient writer contention ([#1332](https://github.com/rynfar/meridian/issues/1332)) ([6e510db](https://github.com/rynfar/meridian/commit/6e510dbcb7713997e0299a7f954ee73bb45ceae7))
+* verify Antigravity paid-credit settings ([#1307](https://github.com/rynfar/meridian/issues/1307)) ([ff260ea](https://github.com/rynfar/meridian/commit/ff260ea217072cf842f319c64d563e122f4d6964))
+
+## [1.80.0](https://github.com/rynfar/meridian/compare/meridian-v1.79.0...meridian-v1.80.0) (2026-10-07)
+
+
+### Features
+
+* add browser account creation and re-authentication ([#1217](https://github.com/rynfar/meridian/issues/1217)) ([93d6c5c](https://github.com/rynfar/meridian/commit/93d6c5c97daf9f21778cf5e6ecf90f12d53f40cb))
+* certify local builds and show runtime provenance ([#1225](https://github.com/rynfar/meridian/issues/1225)) ([bd00c16](https://github.com/rynfar/meridian/commit/bd00c164d198a368956c79658897a6360a0cd5ea))
+* expose loopback client HTTP activity per upstream ([#1218](https://github.com/rynfar/meridian/issues/1218)) ([310dd95](https://github.com/rynfar/meridian/commit/310dd95698b27484ff5bc0feb88f59f365ef58c0))
+* make update checks opt-in and display running version ([#1227](https://github.com/rynfar/meridian/issues/1227)) ([3cb65df](https://github.com/rynfar/meridian/commit/3cb65df0cc4cd9ee825417e393fc8a17df7b1bb3))
+* **profiles:** find and link accounts without changing routing ([#1207](https://github.com/rynfar/meridian/issues/1207)) ([4c5e602](https://github.com/rynfar/meridian/commit/4c5e602e2640348a0fa32668e30e2e621eea700c))
+* report opt-in crashes with scrubbed errors and preserved runtime policy ([#1206](https://github.com/rynfar/meridian/issues/1206)) ([cc74cd2](https://github.com/rynfar/meridian/commit/cc74cd2dd65ec3a246512179fc7958a79a1bccd6))
+* show hostname in the shared header when enabled ([#1268](https://github.com/rynfar/meridian/issues/1268)) ([3afca1f](https://github.com/rynfar/meridian/commit/3afca1f5a0d51d74f8c7437b90f43d5686cf4163))
+* support wide layouts and readable phone pages ([#1255](https://github.com/rynfar/meridian/issues/1255)) ([240287e](https://github.com/rynfar/meridian/commit/240287e809cb57f675e7919de76f6d867a3d3352))
+
+
+### Bug Fixes
+
+* accept larger Antigravity client tool catalogs ([#1253](https://github.com/rynfar/meridian/issues/1253)) ([e2b0966](https://github.com/rynfar/meridian/commit/e2b09669b9140ba0eb8ebbec54cc504907e82cad))
+* **claude-code:** accept interactive thinking display requests ([#1249](https://github.com/rynfar/meridian/issues/1249)) ([67a19e5](https://github.com/rynfar/meridian/commit/67a19e50c743942ab0ed62d340d1caf143c6140b))
+* deliver captured tools from capped nonstreamed turns ([#1296](https://github.com/rynfar/meridian/issues/1296)) ([133bb91](https://github.com/rynfar/meridian/commit/133bb918e02c7cf3a3a2ed4fb212df47a1c6895b))
+* **header:** keep separators outside link underlines ([#1264](https://github.com/rynfar/meridian/issues/1264)) ([9d77d8e](https://github.com/rynfar/meridian/commit/9d77d8e282cb9c58d99b8962b900777e9f4b0803))
+* **health:** refresh stale auth status without blocking probes ([#1203](https://github.com/rynfar/meridian/issues/1203)) ([98c48c0](https://github.com/rynfar/meridian/commit/98c48c03ff65f0b8ce428c8b60718655c49f85dd))
+* isolate API profile facts from unrelated OAuth credentials ([#1258](https://github.com/rynfar/meridian/issues/1258)) ([f299fe0](https://github.com/rynfar/meridian/commit/f299fe06e72411b786380b5212edea79cd13966a))
+* keep SDK pings from extending the upstream idle deadline ([#1209](https://github.com/rynfar/meridian/issues/1209)) ([0f2a4a5](https://github.com/rynfar/meridian/commit/0f2a4a541b3b7b14022317ecd9ffe14c149b8f1d))
+* keep slow Claude PATH installations during startup ([#1287](https://github.com/rynfar/meridian/issues/1287)) ([ca6a5c0](https://github.com/rynfar/meridian/commit/ca6a5c0a4eddb87da52d83993f8f9e105712f0f6))
+* **opencode:** preserve resume across transient prefill recovery ([#1248](https://github.com/rynfar/meridian/issues/1248)) ([928bddc](https://github.com/rynfar/meridian/commit/928bddc42b684680bc58f31a0aab18034197e8f3))
+* prefer usable operator-managed Claude installations ([#1250](https://github.com/rynfar/meridian/issues/1250)) ([4170a8a](https://github.com/rynfar/meridian/commit/4170a8a7f30c98de99d411321158b41a71098b6f))
+* preserve signed thinking in E41 assistant replay ([#1272](https://github.com/rynfar/meridian/issues/1272)) ([d3be0c6](https://github.com/rynfar/meridian/commit/d3be0c628ee164d6bb41882c6fa0f9fe97b74a1e))
+* prune superseded profile copies only with explicit opt-in ([#1235](https://github.com/rynfar/meridian/issues/1235)) ([c0af34e](https://github.com/rynfar/meridian/commit/c0af34eaafefdd454fca1252ed5b9ae1b1f13e8f))
+* publish SDK process gates asynchronously with bounded cleanup ([#1236](https://github.com/rynfar/meridian/issues/1236)) ([e1f8bc4](https://github.com/rynfar/meridian/commit/e1f8bc473ba7a4dbbd643eaf6290e8ccc4e1f335))
+* recover rejected client tools at the deferred turn budget ([#1208](https://github.com/rynfar/meridian/issues/1208)) ([b4d2342](https://github.com/rynfar/meridian/commit/b4d23428ea6b7dd9d7f4878e3fd59ad92bcb4e9f))
+* **session:** reuse unchanged store entries with safe immutable reads ([#1204](https://github.com/rynfar/meridian/issues/1204)) ([2404eae](https://github.com/rynfar/meridian/commit/2404eae1eafbc530e472a0bf28b775f2b7956689))
+* **settings:** contain pricing table overflow ([#1196](https://github.com/rynfar/meridian/issues/1196)) ([c04a861](https://github.com/rynfar/meridian/commit/c04a861ba8a4fb71d105065afa9b73019d9985f4))
+* **stream:** preserve queued model progress after proxy freezes ([#1241](https://github.com/rynfar/meridian/issues/1241)) ([d573887](https://github.com/rynfar/meridian/commit/d57388724a242116f123ff75b88fd2be2846abe3))
+* **ui:** keep account pages within mobile viewports and serve packaged icons ([#1205](https://github.com/rynfar/meridian/issues/1205)) ([dedb555](https://github.com/rynfar/meridian/commit/dedb55564aedccb9e207167f4ae148aeac112e0d))
+
 ## [1.79.0](https://github.com/rynfar/meridian/compare/meridian-v1.78.0...meridian-v1.79.0) (2026-09-29)
 
 

@@ -8,14 +8,13 @@ import {
   rmSync,
 } from "node:fs"
 import { open, rename, rm, type FileHandle } from "node:fs/promises"
-import { dirname, isAbsolute, join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import type {
   SpawnedProcess,
   SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk"
-import { syncDirectoryDurably } from "./durableFileSystem"
 import {
-  captureProcessIncarnation,
+  captureProcessIncarnationAsync,
   type ProcessIncarnation,
 } from "./processIncarnation"
 
@@ -76,17 +75,17 @@ function gateContents(options: SpawnOptions): string {
   })
 }
 
+/** The rename makes the wrapper see the whole gate or none of it. Not fsynced:
+ *  only the live wrapper reads it, and an OS crash ends that wrapper too. */
 async function publishGate(path: string, contents: string): Promise<void> {
   const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`
   let handle: FileHandle | undefined
   try {
     handle = await open(temporary, "wx", 0o600)
     await handle.writeFile(contents, "utf8")
-    await handle.sync()
     await handle.close()
     handle = undefined
     await rename(temporary, path)
-    await syncDirectoryDurably(dirname(path))
   } finally {
     if (handle) await handle.close()
     await rm(temporary, { force: true })
@@ -232,16 +231,25 @@ export async function createSdkProcessGate(
   })
   // `error` does not prove process exit. Node emits `close` only after the
   // process has ended (or spawn failed) and all owned stdio handles close.
+  let hasClosed = false
   const exited = new Promise<void>((resolveExit) => {
-    child.once("close", () => resolveExit())
+    child.once("close", () => {
+      hasClosed = true
+      resolveExit()
+    })
   })
   let attached = false
   let spawned = false
   let publication: Promise<void> = Promise.resolve()
   try {
     if (!child.pid) throw new Error("SDK gate process has no PID")
-    const executor = captureProcessIncarnation(child.pid)
-    if (!executor) throw new Error("cannot capture SDK writer process incarnation")
+    // Awaited: other requests stream while the wrapper is probed.
+    const executor = await captureProcessIncarnationAsync(child.pid)
+    // The event loop ran during the probe, so a wrapper that died meanwhile
+    // may already be reaped and its pid reused: the capture could then
+    // describe another process. Node records the exit when it reaps.
+    const wrapperExited = hasClosed || child.exitCode !== null || child.signalCode !== null
+    if (!executor || wrapperExited) throw new Error("cannot capture SDK writer process incarnation")
     await attachExecutor(executor, recoverableAfterCrash)
     attached = true
 
@@ -264,8 +272,8 @@ export async function createSdkProcessGate(
       }
       // The SDK needs the process handle back synchronously, and the wrapper
       // already waits for the gate, so the publication finishes in the
-      // background instead of holding the event loop through two fsyncs. A
-      // gate that cannot be published must not leave the wrapper waiting.
+      // background. A gate that cannot be published must not leave the
+      // wrapper waiting.
       publication = publishGate(gatePath, gateContents(options)).catch((error: unknown) => {
         console.error("[sdkProcessGate] gate publication failed:", error)
         killOwned("SIGKILL")
@@ -280,17 +288,23 @@ export async function createSdkProcessGate(
       async closeAndJoin(timeoutMs = 7_000): Promise<boolean> {
         const deadline = performance.now() + Math.max(0, timeoutMs)
         const remaining = (): number => Math.max(0, deadline - performance.now())
-        let joined = child.exitCode !== null
-        // Use one budget for termination and publication. An exited child
-        // cannot make an unresponsive disk safe to await indefinitely.
-        if (!joined) joined = await waitForExit(exited, Math.min(250, remaining()))
+        // Exit status alone does not join the captured pipes. Only the exact
+        // child's close witness may authorize release of its writer lease.
+        let joined = hasClosed
+        // Use one budget for termination and publication. Reserve escalation
+        // and close observation inside it, including for short caller budgets.
+        if (!joined) joined = await waitForExit(exited, Math.min(250, remaining() / 4))
         if (!joined) {
           killOwned("SIGTERM")
-          joined = await waitForExit(exited, remaining())
+          // POSIX reserves the rest of the same deadline for KILL + close.
+          // Windows retains its existing wrapper-owned cancellation wait.
+          joined = await waitForExit(exited, process.platform === "win32"
+            ? remaining()
+            : Math.min(2_000, remaining() / 2))
         }
         if (!joined && process.platform !== "win32") {
           killOwned("SIGKILL")
-          joined = await waitForExit(exited, Math.min(2_000, remaining()))
+          joined = await waitForExit(exited, remaining())
         }
         const publicationSettled = joined && await waitForExit(publication, remaining())
         const cleanup = (): void => {
